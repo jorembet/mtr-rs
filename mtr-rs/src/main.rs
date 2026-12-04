@@ -3,6 +3,7 @@ mod probe;
 mod stats;
 mod ui;
 
+use std::io::{self, Write};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,12 +11,16 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use clap::{Parser, ValueEnum};
+#[cfg(windows)]
+use clap::Parser;
 
 use crate::asn::AsnCache;
 use crate::probe::{detect_backend, run_probe_loop, BackendKind, ProbeConfig};
 use crate::stats::{detect_local_ip, get_local_hostname, DnsCache, MtrState};
 
+#[cfg(unix)]
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliBackend {
     Auto,
@@ -24,6 +29,7 @@ enum CliBackend {
     Ping,
 }
 
+#[cfg(unix)]
 impl From<CliBackend> for BackendKind {
     fn from(b: CliBackend) -> Self {
         match b {
@@ -42,8 +48,8 @@ impl From<CliBackend> for BackendKind {
     about = "My traceroute (MTR) in Rust — interactive network diagnostic tool"
 )]
 struct Args {
-    /// Target hostname or IPv4/IPv6 address
-    target: String,
+    /// Target hostname or IPv4/IPv6 address (prompts interactively if omitted)
+    target: Option<String>,
 
     /// Use IPv4 only
     #[arg(short = '4', conflicts_with = "ipv6")]
@@ -90,6 +96,7 @@ struct Args {
     timeout: f64,
 
     /// Probe backend (auto tries raw -> dgram -> ping)
+    #[cfg(unix)]
     #[arg(long = "backend", value_enum, default_value_t = CliBackend::Auto)]
     backend: CliBackend,
 }
@@ -129,21 +136,81 @@ fn resolve_target(target: &str, force_v4: bool, force_v6: bool) -> Result<IpAddr
     }
 }
 
-fn main() {
-    let args = Args::parse();
+fn prompt_interactive_args() -> Args {
+    println!("mtr-rs v{} — My Traceroute (Windows / Cross-Platform)", env!("CARGO_PKG_VERSION"));
+    println!("Masukkan host/IP target (opsional: sertakan flag seperti -z -b -4 -6 -r).");
+    println!("Kosongkan lalu tekan Enter untuk keluar.\n");
 
-    let target_ip = match resolve_target(&args.target, args.ipv4, args.ipv6) {
+    loop {
+        print!("Target> ");
+        let _ = io::stdout().flush();
+
+        let mut line = String::new();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => process::exit(0),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("mtr-rs: failed to read input: {}", e);
+                process::exit(1);
+            }
+        }
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            process::exit(0);
+        }
+
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        match Args::try_parse_from(std::iter::once("mtr-rs").chain(tokens)) {
+            Ok(parsed) if parsed.target.is_some() => return parsed,
+            Ok(_) => {
+                eprintln!("Target belum diisi. Contoh: 1.1.1.1 atau -z -b google.com\n");
+            }
+            Err(err) => {
+                eprintln!("{}\n", err);
+            }
+        }
+    }
+}
+
+fn wait_for_enter() {
+    print!("\nTekan Enter untuk keluar...");
+    let _ = io::stdout().flush();
+    let mut buf = String::new();
+    let _ = io::stdin().read_line(&mut buf);
+}
+
+fn main() {
+    let mut args = Args::parse();
+    let launched_interactively = args.target.is_none();
+    if launched_interactively {
+        args = prompt_interactive_args();
+    }
+    let target = args.target.clone().unwrap_or_default();
+
+    let target_ip = match resolve_target(&target, args.ipv4, args.ipv6) {
         Ok(ip) => ip,
         Err(err) => {
             eprintln!("mtr-rs: {}", err);
+            if launched_interactively {
+                wait_for_enter();
+            }
             process::exit(1);
         }
     };
 
-    let backend = match detect_backend(target_ip, args.backend.into()) {
+    #[cfg(unix)]
+    let requested_backend: BackendKind = args.backend.into();
+    #[cfg(windows)]
+    let requested_backend: BackendKind = BackendKind::Auto;
+
+    let backend = match detect_backend(target_ip, requested_backend) {
         Ok(b) => b,
         Err(err) => {
             eprintln!("mtr-rs: {}", err);
+            if launched_interactively {
+                wait_for_enter();
+            }
             process::exit(1);
         }
     };
@@ -159,7 +226,7 @@ fn main() {
     let state = Arc::new(Mutex::new(MtrState::new(
         local_host,
         local_ip,
-        args.target.clone(),
+        target,
         target_ip,
         backend.name().to_string(),
         max_ttl,
@@ -217,6 +284,9 @@ fn main() {
         if let Ok(st) = state.lock() {
             ui::print_report(&st, &dns, &asn, args.report_wide);
         }
+        if launched_interactively {
+            wait_for_enter();
+        }
     } else {
         let probe_state = Arc::clone(&state);
         let probe_stop = Arc::clone(&stop_flag);
@@ -230,6 +300,9 @@ fn main() {
 
         if let Err(err) = tui_res {
             eprintln!("mtr-rs: terminal error: {}", err);
+            if launched_interactively {
+                wait_for_enter();
+            }
             process::exit(1);
         }
     }

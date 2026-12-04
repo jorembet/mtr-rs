@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::style::{Attribute, Color, ResetColor, SetAttribute, SetForegroundColor};
 use crossterm::terminal::{
     self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen,
@@ -79,6 +79,21 @@ fn tui_loop(
 
         if event::poll(Duration::from_millis(100))? {
             if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                if key.kind == KeyEventKind::Repeat
+                    && !matches!(
+                        key.code,
+                        KeyCode::Up
+                            | KeyCode::Down
+                            | KeyCode::Char('j')
+                            | KeyCode::Char('k')
+                            | KeyCode::Backspace
+                    )
+                {
+                    continue;
+                }
                 if handle_key(
                     key,
                     &state,
@@ -236,7 +251,6 @@ fn draw_frame(
     let width = cols as usize;
     let height = rows as usize;
 
-    stdout.queue(Clear(ClearType::All))?;
     stdout.queue(MoveTo(0, 0))?;
 
     let st = state.lock().unwrap();
@@ -247,6 +261,7 @@ fn draw_frame(
     stdout.queue(SetAttribute(Attribute::Bold))?;
     write!(stdout, "{}{}", " ".repeat(pad), truncate(&title, width))?;
     stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     // Row 1: Source (IP) -> Target   Timestamp
     stdout.queue(MoveTo(0, 1))?;
@@ -265,21 +280,26 @@ fn draw_frame(
     } else {
         write!(stdout, "{}", truncate(&left_info, width))?;
     }
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     // Row 2: Keys bar
     stdout.queue(MoveTo(0, 2))?;
     let keys_line =
         "Keys:  Help   Display mode   Restart statistics   Order of fields   quit";
     write!(stdout, "{}", truncate(keys_line, width))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
+
+    stdout.queue(MoveTo(0, 3))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     match screen {
         Screen::Help => {
-            draw_help(stdout, &st, width)?;
+            draw_help(stdout, &st, width, height)?;
             stdout.flush()?;
             return Ok(());
         }
         Screen::OrderFields { input } => {
-            draw_order_fields(stdout, input, width)?;
+            draw_order_fields(stdout, input, width, height)?;
             stdout.flush()?;
             return Ok(());
         }
@@ -350,9 +370,12 @@ fn draw_numeric_table(
     group_line.extend(header_chars);
     stdout.queue(SetAttribute(Attribute::Bold))?;
     write!(stdout, "{}", truncate(&group_line, width))?;
+    stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     // Row 4: Column headers
     stdout.queue(MoveTo(0, 4))?;
+    stdout.queue(SetAttribute(Attribute::Bold))?;
     let mut col_line = format!(" {:<w$}", "Host", w = host_col_width.saturating_sub(1));
     for f in &st.fields {
         col_line.push(' ');
@@ -360,11 +383,13 @@ fn draw_numeric_table(
     }
     write!(stdout, "{}", truncate(&col_line, width))?;
     stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     // Rows 5..: Hops
     let visible = st.visible_hops();
     let max_rows = height.saturating_sub(5);
     let start_idx = scroll_offset.min(visible.saturating_sub(1));
+    let mut drawn = 0usize;
 
     for (row_offset, hop_idx) in (start_idx..visible).take(max_rows).enumerate() {
         let hop = &st.hops[hop_idx];
@@ -401,6 +426,13 @@ fn draw_numeric_table(
                 write!(stdout, "{}", truncate(&line, width))?;
             }
         }
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+        drawn += 1;
+    }
+
+    if 5 + drawn < height {
+        stdout.queue(MoveTo(0, (5 + drawn) as u16))?;
+        stdout.queue(Clear(ClearType::FromCursorDown))?;
     }
 
     Ok(())
@@ -428,10 +460,12 @@ fn draw_history_table(
     );
     write!(stdout, "{}", truncate(&header, width))?;
     stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     let visible = st.visible_hops();
     let max_rows = height.saturating_sub(7);
     let start_idx = scroll_offset.min(visible.saturating_sub(1));
+    let mut drawn = 0usize;
 
     for (row_offset, hop_idx) in (start_idx..visible).take(max_rows).enumerate() {
         let hop = &st.hops[hop_idx];
@@ -467,6 +501,14 @@ fn draw_history_table(
             write!(stdout, "{}", ch)?;
             stdout.queue(ResetColor)?;
         }
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+        drawn += 1;
+    }
+
+    let end_clear = if height >= 7 { height - 1 } else { height };
+    for r in (5 + drawn)..end_clear {
+        stdout.queue(MoveTo(0, r as u16))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
     }
 
     if height >= 7 {
@@ -474,6 +516,7 @@ fn draw_history_table(
         let legend =
             "Scale:  .:<5ms  ::<20ms  >:<50ms  a:<100ms  b:<250ms  c:>=250ms  ?:lost";
         write!(stdout, "{}", truncate(legend, width))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
     }
 
     Ok(())
@@ -503,6 +546,7 @@ fn draw_bar_table(
     );
     write!(stdout, "{}", truncate(&header, width))?;
     stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
     let visible = st.visible_hops();
     let max_avg = st.hops[..visible]
@@ -512,6 +556,7 @@ fn draw_bar_table(
 
     let max_rows = height.saturating_sub(6);
     let start_idx = scroll_offset.min(visible.saturating_sub(1));
+    let mut drawn = 0usize;
 
     for (row_offset, hop_idx) in (start_idx..visible).take(max_rows).enumerate() {
         let hop = &st.hops[hop_idx];
@@ -528,6 +573,8 @@ fn draw_bar_table(
             stdout.queue(SetForegroundColor(Color::DarkGrey))?;
             write!(stdout, "{}{}", prefix, truncate(&host_text, max_name))?;
             stdout.queue(ResetColor)?;
+            stdout.queue(Clear(ClearType::UntilNewLine))?;
+            drawn += 1;
             continue;
         }
 
@@ -555,12 +602,19 @@ fn draw_bar_table(
         stdout.queue(SetForegroundColor(color))?;
         write!(stdout, "{}", "█".repeat(filled))?;
         stdout.queue(ResetColor)?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+        drawn += 1;
+    }
+
+    if 5 + drawn < height {
+        stdout.queue(MoveTo(0, (5 + drawn) as u16))?;
+        stdout.queue(Clear(ClearType::FromCursorDown))?;
     }
 
     Ok(())
 }
 
-fn draw_help(stdout: &mut io::Stdout, st: &MtrState, width: usize) -> io::Result<()> {
+fn draw_help(stdout: &mut io::Stdout, st: &MtrState, width: usize, height: usize) -> io::Result<()> {
     let lines = [
         "",
         "  Command Reference:",
@@ -583,14 +637,29 @@ fn draw_help(stdout: &mut io::Stdout, st: &MtrState, width: usize) -> io::Result
         "",
         "  Press any key to return...",
     ];
+    let mut drawn = 0usize;
     for (i, line) in lines.iter().enumerate() {
+        if 4 + i >= height {
+            break;
+        }
         stdout.queue(MoveTo(0, (4 + i) as u16))?;
         write!(stdout, "{}", truncate(line, width))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+        drawn += 1;
+    }
+    if 4 + drawn < height {
+        stdout.queue(MoveTo(0, (4 + drawn) as u16))?;
+        stdout.queue(Clear(ClearType::FromCursorDown))?;
     }
     Ok(())
 }
 
-fn draw_order_fields(stdout: &mut io::Stdout, input: &str, width: usize) -> io::Result<()> {
+fn draw_order_fields(
+    stdout: &mut io::Stdout,
+    input: &str,
+    width: usize,
+    height: usize,
+) -> io::Result<()> {
     stdout.queue(MoveTo(0, 4))?;
     stdout.queue(SetAttribute(Attribute::Bold))?;
     write!(
@@ -599,14 +668,37 @@ fn draw_order_fields(stdout: &mut io::Stdout, input: &str, width: usize) -> io::
         truncate("  Change Order of Fields (type letters, Enter to apply, Esc to cancel):", width)
     )?;
     stdout.queue(SetAttribute(Attribute::Reset))?;
+    stdout.queue(Clear(ClearType::UntilNewLine))?;
 
-    stdout.queue(MoveTo(0, 6))?;
-    write!(stdout, "  Fields: {}_", input)?;
+    if height > 5 {
+        stdout.queue(MoveTo(0, 5))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+    }
+    if height > 6 {
+        stdout.queue(MoveTo(0, 6))?;
+        write!(stdout, "  Fields: {}_", input)?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+    }
+    if height > 7 {
+        stdout.queue(MoveTo(0, 7))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+    }
 
+    let mut last_row = 8usize;
     for (i, f) in Field::ALL.iter().enumerate() {
-        stdout.queue(MoveTo(0, (8 + i) as u16))?;
+        let r = 8 + i;
+        if r >= height {
+            break;
+        }
+        stdout.queue(MoveTo(0, r as u16))?;
         let line = format!("    {} : {:<6} - {}", f.key_char(), f.header(), f.description());
         write!(stdout, "{}", truncate(&line, width))?;
+        stdout.queue(Clear(ClearType::UntilNewLine))?;
+        last_row = r + 1;
+    }
+    if last_row < height {
+        stdout.queue(MoveTo(0, last_row as u16))?;
+        stdout.queue(Clear(ClearType::FromCursorDown))?;
     }
     Ok(())
 }

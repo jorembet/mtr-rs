@@ -1,5 +1,4 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -7,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::stats::MtrState;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
     Auto,
@@ -18,23 +18,18 @@ pub enum BackendKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveBackend {
     WinIcmp,
-    Ping,
 }
 
 impl ActiveBackend {
     pub fn name(self) -> &'static str {
         match self {
             ActiveBackend::WinIcmp => "windows-icmp",
-            ActiveBackend::Ping => "windows-ping",
         }
     }
 }
 
-pub fn detect_backend(_target_ip: IpAddr, requested: BackendKind) -> Result<ActiveBackend, String> {
-    match requested {
-        BackendKind::Ping => Ok(ActiveBackend::Ping),
-        BackendKind::Auto | BackendKind::Raw | BackendKind::Dgram => Ok(ActiveBackend::WinIcmp),
-    }
+pub fn detect_backend(_target_ip: IpAddr, _requested: BackendKind) -> Result<ActiveBackend, String> {
+    Ok(ActiveBackend::WinIcmp)
 }
 
 pub struct ProbeConfig {
@@ -74,15 +69,6 @@ pub fn run_probe_loop(
         match config.backend {
             ActiveBackend::WinIcmp => {
                 run_win_icmp_cycle(
-                    config.target_ip,
-                    effective_max_ttl,
-                    config.timeout,
-                    &state,
-                    &stop_flag,
-                );
-            }
-            ActiveBackend::Ping => {
-                run_win_ping_cycle(
                     config.target_ip,
                     effective_max_ttl,
                     config.timeout,
@@ -154,6 +140,9 @@ const IP_TTL_EXPIRED_TRANSIT: u32 = 11013;
 const IP_TTL_EXPIRED_REASSEM: u32 = 11014;
 const AF_INET6: u16 = 23;
 
+#[repr(C, align(8))]
+struct ReplyBuffer([u8; 256]);
+
 #[repr(C)]
 struct IpOptionInformation {
     ttl: u8,
@@ -183,7 +172,7 @@ struct SockAddrIn6 {
     sin6_scope_id: u32,
 }
 
-#[repr(C)]
+#[repr(C, packed(1))]
 struct Ipv6AddressEx {
     sin6_port: u16,
     sin6_flowinfo: u32,
@@ -280,7 +269,7 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         options_size: 0,
         options_data: std::ptr::null_mut(),
     };
-    let mut reply_buf = [0u8; 256];
+    let mut reply_buf = ReplyBuffer([0u8; 256]);
     let dest_u32 = u32::from_ne_bytes(target.octets());
 
     let start = Instant::now();
@@ -291,8 +280,8 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
             req_data.as_ptr(),
             req_data.len() as u16,
             &opts,
-            reply_buf.as_mut_ptr(),
-            reply_buf.len() as u32,
+            reply_buf.0.as_mut_ptr(),
+            reply_buf.0.len() as u32,
             timeout_ms,
         )
     };
@@ -303,7 +292,7 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         return None;
     }
 
-    let reply = unsafe { &*(reply_buf.as_ptr() as *const IcmpEchoReply) };
+    let reply = unsafe { &*(reply_buf.0.as_ptr() as *const IcmpEchoReply) };
     let ip = IpAddr::V4(Ipv4Addr::from(reply.address.to_ne_bytes()));
     let rtt = if reply.round_trip_time > 0 {
         reply.round_trip_time as f64
@@ -346,7 +335,7 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         options_size: 0,
         options_data: std::ptr::null_mut(),
     };
-    let mut reply_buf = [0u8; 256];
+    let mut reply_buf = ReplyBuffer([0u8; 256]);
 
     let start = Instant::now();
     let count = unsafe {
@@ -360,8 +349,8 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
             req_data.as_ptr(),
             req_data.len() as u16,
             &opts,
-            reply_buf.as_mut_ptr(),
-            reply_buf.len() as u32,
+            reply_buf.0.as_mut_ptr(),
+            reply_buf.0.len() as u32,
             timeout_ms,
         )
     };
@@ -372,9 +361,10 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         return None;
     }
 
-    let reply = unsafe { &*(reply_buf.as_ptr() as *const Icmpv6EchoReply) };
+    let reply = unsafe { &*(reply_buf.0.as_ptr() as *const Icmpv6EchoReply) };
+    let addr_words = reply.address.sin6_addr;
     let mut octets = [0u8; 16];
-    for (i, &word) in reply.address.sin6_addr.iter().enumerate() {
+    for (i, &word) in addr_words.iter().enumerate() {
         let bytes = word.to_ne_bytes();
         octets[i * 2] = bytes[0];
         octets[i * 2 + 1] = bytes[1];
@@ -393,105 +383,17 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
     }
 }
 
-// ============================================================================
-// Windows `ping.exe` Subprocess Fallback
-// ============================================================================
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, offset_of, size_of};
 
-fn run_win_ping_cycle(
-    target_ip: IpAddr,
-    max_ttl: u8,
-    timeout: Duration,
-    state: &Arc<Mutex<MtrState>>,
-    stop_flag: &Arc<AtomicBool>,
-) {
-    let timeout_ms = timeout.as_millis().clamp(200, 10_000) as u32;
-    let mut handles = Vec::with_capacity(max_ttl as usize);
-
-    for ttl in 1..=max_ttl {
-        if stop_flag.load(Ordering::Relaxed) {
-            break;
-        }
-        let state_cl = Arc::clone(state);
-        let handle = thread::spawn(move || {
-            let start = Instant::now();
-            let mut cmd = Command::new("ping");
-            if target_ip.is_ipv6() {
-                cmd.arg("-6");
-            } else {
-                cmd.arg("-4");
-            }
-            cmd.args([
-                "-n",
-                "1",
-                "-i",
-                &ttl.to_string(),
-                "-w",
-                &timeout_ms.to_string(),
-                &target_ip.to_string(),
-            ]);
-
-            let output = match cmd.output() {
-                Ok(o) => o,
-                Err(_) => {
-                    record_hop_timeout(&state_cl, ttl);
-                    return;
-                }
-            };
-            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
-            let text = String::from_utf8_lossy(&output.stdout);
-
-            if let Some((ip, rtt_ms, reached)) = parse_win_ping(&text, target_ip, elapsed_ms) {
-                record_hop_reply(&state_cl, ttl, ip, rtt_ms, reached);
-            } else {
-                let target_ttl = state_cl.lock().ok().and_then(|s| s.target_ttl);
-                if target_ttl.map_or(true, |tt| ttl <= tt) {
-                    record_hop_timeout(&state_cl, ttl);
-                }
-            }
-        });
-        handles.push(handle);
+    #[test]
+    fn windows_icmp_struct_layouts() {
+        assert_eq!(size_of::<Ipv6AddressEx>(), 26);
+        assert_eq!(size_of::<Icmpv6EchoReply>(), 36);
+        assert_eq!(offset_of!(Icmpv6EchoReply, status), 28);
+        assert_eq!(offset_of!(Icmpv6EchoReply, round_trip_time), 32);
+        assert_eq!(align_of::<ReplyBuffer>(), 8);
     }
-
-    for h in handles {
-        let _ = h.join();
-    }
-}
-
-fn parse_win_ping(text: &str, target_ip: IpAddr, fallback_ms: f64) -> Option<(IpAddr, f64, bool)> {
-    for line in text.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("ttl expired") {
-            let ip = extract_ip_from_reply(line)?;
-            return Some((ip, fallback_ms, ip == target_ip));
-        }
-        if lower.contains("bytes=") && (lower.contains("time=") || lower.contains("time<")) {
-            let ip = extract_ip_from_reply(line).unwrap_or(target_ip);
-            let rtt = extract_win_time_ms(line).unwrap_or(fallback_ms);
-            return Some((ip, rtt, true));
-        }
-    }
-    None
-}
-
-fn extract_ip_from_reply(line: &str) -> Option<IpAddr> {
-    for token in line.split_whitespace() {
-        let cleaned = token.trim_matches(|c: char| c == ':' || c == '[' || c == ']' || c == ',');
-        if let Ok(ip) = cleaned.parse::<IpAddr>() {
-            return Some(ip);
-        }
-    }
-    None
-}
-
-fn extract_win_time_ms(line: &str) -> Option<f64> {
-    let lower = line.to_ascii_lowercase();
-    if let Some(idx) = lower.find("time=") {
-        let rest = &lower[idx + 5..];
-        let num = rest.split("ms").next()?.trim();
-        return num.parse::<f64>().ok();
-    }
-    if lower.contains("time<1ms") {
-        return Some(0.5);
-    }
-    None
 }
