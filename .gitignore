@@ -1,0 +1,20 @@
+# Rust build directories
+**/target/
+**/*.rs.bk
+
+# Android / Gradle build & local machine config
+mtr-android/.gradle/
+mtr-android/app/build/
+mtr-android/build/
+mtr-android/local.properties
+mtr-android/.idea/
+*.iml
+
+# Never commit private release signing keystores
+*.jks
+*.keystore
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+*~

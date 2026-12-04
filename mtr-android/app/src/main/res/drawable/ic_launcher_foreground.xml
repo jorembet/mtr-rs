@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Soft glow behind traceroute path -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#338BE9FD"
+        android:strokeWidth="8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,72 L46,58 L60,64 L76,38" />
+
+    <!-- Main traceroute hop path -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8BE9FD"
+        android:strokeWidth="3.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,72 L46,58 L60,64 L76,38" />
+
+    <!-- Target outer pulse ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#50FA7B"
+        android:strokeWidth="2.0"
+        android:pathData="M76,27 A11,11 0 1,1 75.99,27 Z" />
+
+    <!-- Hop 1: Source node (cyan) -->
+    <path
+        android:fillColor="#181A20"
+        android:strokeColor="#8BE9FD"
+        android:strokeWidth="3.0"
+        android:pathData="M30,66.5 A5.5,5.5 0 1,1 29.99,66.5 Z" />
+
+    <!-- Hop 2: Intermediate router node (cyan) -->
+    <path
+        android:fillColor="#8BE9FD"
+        android:pathData="M46,53.5 A4.5,4.5 0 1,1 45.99,53.5 Z" />
+
+    <!-- Hop 3: Intermediate router node (yellow latency accent) -->
+    <path
+        android:fillColor="#F1FA8C"
+        android:pathData="M60,59.5 A4.5,4.5 0 1,1 59.99,59.5 Z" />
+
+    <!-- Hop 4: Destination reached node (emerald green) -->
+    <path
+        android:fillColor="#50FA7B"
+        android:pathData="M76,32 A6,6 0 1,1 75.99,32 Z" />
+
+    <!-- Mini terminal prompt accent ">_" top-left inside safe zone -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#50FA7B"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,35 L36,40 L30,45" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#8BE9FD"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M39,45 L47,45" />
+</vector>
