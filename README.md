@@ -1,43 +1,306 @@
 # mtr-rs
 
-**My Traceroute (MTR)** lintas platform yang ditulis dengan **Rust** — tersedia untuk **Linux**, **Windows**, **Android (Termux)**, dan **Android APK (Rust JNI + Jetpack Compose)**.
+![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Language](https://img.shields.io/badge/rust-2021-orange?logo=rust)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android-brightgreen)
+
+**My Traceroute (MTR)** lintas platform yang cepat dan ringan, ditulis dengan **Rust** — tersedia dalam bentuk **CLI / TUI**, **Desktop GUI**, **Windows Installer Wizard**, **Android Termux**, dan **Android Native APK (Rust JNI + Jetpack Compose)**.
+
+---
+
+## Daftar Isi
+
+- [Fitur Utama](#fitur-utama)
+- [Dukungan Platform & Backend](#dukungan-platform--backend)
+- [Binary Siap Pakai](#binary-siap-pakai)
+- [Struktur Repositori](#struktur-repositori)
+- [Panduan Penggunaan](#panduan-penggunaan)
+  - [CLI & TUI](#cli--tui)
+  - [Opsi Baris Perintah (Flags)](#opsi-baris-perintah-flags)
+  - [Shortcut Keyboard (Mode TUI)](#shortcut-keyboard-mode-tui)
+  - [Kustomisasi Kolom Statistik (`o`)](#kustomisasi-kolom-statistik-o)
+  - [Desktop GUI & Windows Installer](#desktop-gui--windows-installer)
+  - [Android APK](#android-apk)
+- [Cara Build dari Source](#cara-build-dari-source)
+- [Arsitektur Singkat](#arsitektur-singkat)
+- [Troubleshooting & Catatan Teknis](#troubleshooting--catatan-teknis)
+
+---
 
 ## Fitur Utama
+
 - **Probing Multi-Backend IPv4 & IPv6**:
-  - **Linux / Android**: `raw-icmp` -> `dgram-icmp` (`IP_RECVERR`, tanpa root) -> `ping` fallback.
-  - **Windows**: Native `iphlpapi.dll` (`IcmpSendEcho` / `Icmp6SendEcho2`, tanpa Administrator) -> `ping.exe` fallback.
-- **Statistik Akurat**: `Loss%`, `Snt`, `Rcv`, `Drop`, `Last`, `Avg`, `Best`, `Wrst`, `StDev` (algoritma Welford), dan jitter.
-- **Reverse DNS & ASN Lookup (`-z`)**: Resolusi hostname asinkron, tampilkan IP + hostname (`-b`), dan lookup nomor AS via Team Cymru Bulk WHOIS TCP.
-- **TUI Klasik (`mtr-rs/`)**: 3 mode tampilan (`Numeric`, `History`, `Latency Bar`), kustomisasi kolom (`o`), pause (`p`), reset (`r`), dan mode report (`-r` / `-w`).
-- **Android APK (`mtr-android/`)**: Engine Rust (`libmtr_core.so` via JNI) + UI Jetpack Compose bergaya terminal klasik MTR dengan penyimpanan riwayat host/IP.
+  - **Linux / Android**: Otomatis mencoba `raw-icmp` → `dgram-icmp` (`IP_RECVERR`, **tanpa root**) → fallback `ping`.
+  - **Windows**: Native `iphlpapi.dll` (`IcmpSendEcho` / `Icmp6SendEcho2`, **tanpa Administrator**) → fallback `ping.exe`.
+- **Statistik Jaringan Lengkap & Akurat**:
+  - Menghitung `Loss%`, `Snt`, `Rcv`, `Drop`, `Last`, `Avg`, `Best`, `Wrst`, `StDev` (menggunakan algoritma Welford), serta metrik jitter (`Jttr`, `Javg`, `Jmax`).
+- **Reverse DNS & ASN Lookup (`-z`)**:
+  - Resolusi PTR/hostname secara asinkron dengan cache lokal agar tidak menghambat probing.
+  - Tampilkan hostname dan alamat IP bersamaan (`-b` / `--show-ips`).
+  - Lookup nomor Autonomous System (ASN) per hop via **Team Cymru Bulk WHOIS TCP**.
+- **Antarmuka TUI Klasik (`mtr-rs`)**:
+  - 3 mode tampilan: **Numeric**, **History**, dan **Latency Bar**.
+  - Kustomisasi urutan & kolom statistik secara langsung (`o`), pause/resume (`p`), reset (`r`), dan scroll hop.
+  - Mode **Report non-interaktif** (`-r` / `-w`) untuk skrip, logging, atau otomatisasi.
+  - Mode **Prompt Interaktif** otomatis jika dijalankan tanpa argumen target.
+- **Desktop GUI (`mtr-rs-gui`)**:
+  - Aplikasi grafis native ringan berbasis `eframe` (`egui`) dengan dukungan **Dark / Light Mode**.
+  - Pilihan tampilan **Table**, **Bars**, dan **History**, daftar target terbaru (*recent targets*), pengaturan IPv4/IPv6, interval, max TTL, dan timeout.
+  - Ekspor hasil cepat lewat tombol **Copy CSV** dan **Copy TXT**.
+- **Windows Installer Wizard (`mtr-rs-setup.exe`)**:
+  - Installer mandiri (*self-contained*) yang membundel `mtr-rs.exe` dan `mtr-rs-gui.exe` (terkompresi gzip).
+  - Mendukung penambahan otomatis ke `PATH`, pembuatan shortcut Start Menu & Desktop, serta registrasi Uninstaller di Windows.
+- **Android Native APK (`mtr-android/`)**:
+  - Engine inti **Rust (`libmtr_core.so` via JNI)** dipadukan dengan UI **Jetpack Compose (Material 3)** bergaya terminal klasik MTR.
+  - Mendukung Android 7.0+ (`minSdk 24`, `targetSdk 34`), kontrol `Start/Stop`, `Pause/Resume`, `Reset`, pemilihan mode `Auto / IPv4 / IPv6`, serta penyimpanan riwayat host/IP dan preferensi secara persisten.
+
+---
+
+## Dukungan Platform & Backend
+
+| Platform | Varian | Backend Probing | Hak Akses |
+|---|---|---|---|
+| **Linux** (`x86_64`) | CLI / TUI (`mtr-rs`), GUI opsional | `raw-icmp` → `dgram-icmp` (`IP_RECVERR`) → `ping` | Tanpa root (`dgram-icmp` / `ping`), atau root (`raw-icmp`) |
+| **Windows** (`x86_64`) | CLI / TUI (`mtr-rs.exe`), GUI (`mtr-rs-gui.exe`), Installer (`mtr-rs-setup.exe`) | Native `iphlpapi.dll` (`IcmpSendEcho` / `Icmp6SendEcho2`) → `ping.exe` | **Tanpa Administrator** |
+| **Android (Termux)** (`arm64`) | CLI / TUI (`mtr-rs-android-arm64`) | `raw-icmp` → `dgram-icmp` → `ping` | Tanpa root atau root |
+| **Android (APK)** (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | Native App (`mtr-rs-release.apk`) | Rust JNI (`libmtr_core.so`): `dgram-icmp` (`IP_RECVERR`) → `ping` | **Tanpa root** |
+
+---
+
+## Binary Siap Pakai
+
+File release yang tersedia di direktori root repositori:
+
+| File | Platform | Deskripsi |
+|---|---|---|
+| `mtr-rs-linux-x86_64` | Linux x86_64 | Binary CLI & TUI untuk Linux |
+| `mtr-rs-windows-x86_64.exe` | Windows x86_64 | Binary CLI & TUI hasil cross-compile |
+| `mtr-rs.exe` | Windows x86_64 | Binary CLI & TUI Windows |
+| `mtr-rs-gui.exe` | Windows x86_64 | Aplikasi Desktop GUI Windows (`egui`) |
+| `mtr-rs-setup.exe` | Windows x86_64 | Windows Installer Wizard (CLI + GUI + PATH + Shortcut) |
+| `mtr-rs-android-arm64` | Android ARM64 | Binary CLI & TUI untuk Termux |
+| `mtr-rs-release.apk` | Android 7.0+ | Signed Release APK (Rust JNI + Jetpack Compose) |
+
+---
 
 ## Struktur Repositori
-```
+
+```text
 .
-├── mtr-rs/                    # Aplikasi CLI & TUI (Linux, Windows, Android/Termux)
-├── mtr-android/               # Proyek Android APK (Rust JNI Core + Jetpack Compose)
-├── mtr-rs-linux-x86_64        # Binary release Linux x86_64
-├── mtr-rs-windows-x86_64.exe  # Binary release Windows x86_64 (jika tersedia)
-├── mtr-rs-android-arm64       # Binary release Android ARM64 (Termux)
-└── mtr-rs-release.apk         # Signed Release APK Android (jika tersedia)
+├── mtr-rs/                         # Crate Rust utama (CLI/TUI, Desktop GUI, Windows Setup)
+│   ├── src/
+│   │   ├── main.rs                 # Entry point CLI/TUI, parser argumen, & report mode
+│   │   ├── ui.rs                   # Antarmuka terminal interaktif (crossterm)
+│   │   ├── gui_main.rs             # Entry point Desktop GUI (eframe/egui)
+│   │   ├── setup_main.rs           # Entry point Windows Installer & Uninstaller Wizard
+│   │   ├── probe.rs                # Abstraksi konfigurasi & dispatch backend probing
+│   │   ├── probe_unix.rs           # Implementasi raw-icmp, dgram-icmp, & ping (Linux/Android)
+│   │   ├── probe_windows.rs        # Implementasi iphlpapi.dll & ping.exe (Windows)
+│   │   ├── stats.rs                # Kalkulasi RTT/jitter/Welford StDev & DNS cache asinkron
+│   │   └── asn.rs                  # Lookup ASN via Team Cymru Bulk WHOIS TCP
+│   ├── .github/workflows/          # GitHub Actions CI untuk build Linux & Windows
+│   ├── install.sh                  # Script build & install lokal untuk Linux / Termux
+│   ├── build-windows.ps1           # Script build CLI + GUI + Installer di Windows
+│   └── build-windows-from-linux.sh # Script cross-compile Windows dari Linux (mingw-w64)
+├── mtr-android/                    # Proyek Android APK (Kotlin + Jetpack Compose + Rust JNI)
+│   ├── app/                        # Modul aplikasi Android (MainActivity, MtrBridge, jniLibs)
+│   ├── rust-core/                  # Crate Rust native library (libmtr_core.so)
+│   ├── build-rust-ndk.sh           # Script compile libmtr_core.so dengan cargo-ndk
+│   └── build-release.sh            # Script build & signing release APK
+└── README.md
 ```
 
-## Cara Penggunaan Cepat
+---
 
-### CLI / TUI (Linux / Windows / Termux)
+## Panduan Penggunaan
+
+### CLI & TUI
+
 ```bash
-# Mode TUI interaktif
+# 1. Mode TUI interaktif
 ./mtr-rs-linux-x86_64 fb.com
 
-# Dengan ASN Lookup (-z) dan IP + Hostname (-b)
+# 2. TUI dengan ASN Lookup (-z) dan tampilkan Hostname + IP (-b)
 ./mtr-rs-linux-x86_64 -z -b fb.com
 
-# Report mode (5 siklus)
+# 3. Paksa IPv4 (-4) atau IPv6 (-6) tanpa Reverse DNS (-n)
+./mtr-rs-linux-x86_64 -4 -n 1.1.1.1
+./mtr-rs-linux-x86_64 -6 google.com
+
+# 4. Report mode non-interaktif (5 siklus, format lebar)
 ./mtr-rs-linux-x86_64 -r -w -z -b -c 5 1.1.1.1
+
+# 5. Atur interval (0.5 dtk), max hop (20), dan timeout (1.5 dtk)
+./mtr-rs-linux-x86_64 -i 0.5 -m 20 -t 1.5 cloudflare.com
+
+# 6. Paksa backend tertentu (khusus Linux / Android)
+./mtr-rs-linux-x86_64 --backend dgram 8.8.8.8
+
+# 7. Mode prompt interaktif (tanpa argumen — cocok saat double-click di Windows)
+./mtr-rs.exe
 ```
 
-### Build dari Source
-- **Linux / Termux**: `cd mtr-rs && ./install.sh`
-- **Windows (dari Linux via mingw-w64)**: `cd mtr-rs && ./build-windows-from-linux.sh`
-- **Windows (native PowerShell)**: `cd mtr-rs && .\build-windows.ps1`
-- **Android APK**: `cd mtr-android && ./build-release.sh`
+### Opsi Baris Perintah (Flags)
+
+| Flag | Panjang | Default | Keterangan |
+|---|---|---|---|
+| `-4` | — | auto | Paksa probing menggunakan IPv4 saja |
+| `-6` | — | auto | Paksa probing menggunakan IPv6 saja |
+| `-n` | `--no-dns` | `false` | Nonaktifkan Reverse DNS (tampilkan IP numerik saja) |
+| `-b` | `--show-ips` | `false` | Tampilkan hostname dan alamat IP secara bersamaan |
+| `-z` | `--aslookup` | `false` | Tampilkan nomor Autonomous System (AS) di setiap hop |
+| `-r` | `--report` | `false` | Jalankan mode report non-interaktif lalu keluar |
+| `-w` | `--report-wide` | `false` | Mode report lebar tanpa memotong nama hostname |
+| `-c <N>` | `--report-cycles <N>` | `10` | Jumlah siklus probe pada mode report |
+| `-i <SEC>` | `--interval <SEC>` | `1.0` | Jeda antar siklus probe dalam detik (`0.1` – `60.0`) |
+| `-m <TTL>` | `--max-ttl <TTL>` | `30` | Batas maksimum TTL / hop (`1` – `64`) |
+| `-t <SEC>` | `--timeout <SEC>` | `1.0` | Timeout per paket probe dalam detik (`0.2` – `10.0`) |
+| — | `--backend <MODE>` | `auto` | *(Unix only)* Pilih backend: `auto`, `raw`, `dgram`, atau `ping` |
+| `-h` | `--help` | — | Tampilkan pesan bantuan |
+| `-V` | `--version` | — | Tampilkan versi `mtr-rs` |
+
+### Shortcut Keyboard (Mode TUI)
+
+| Tombol | Fungsi |
+|---|---|
+| `h` / `?` | Buka/tutup panel bantuan & informasi backend aktif |
+| `d` | Ganti mode tampilan (**Numeric** → **History** → **Latency Bar**) |
+| `r` | Reset seluruh statistik hop |
+| `n` | Toggle resolusi Reverse DNS |
+| `b` | Toggle tampilkan IP + hostname bersamaan (`--show-ips`) |
+| `z` | Toggle lookup nomor ASN (`--aslookup`) |
+| `p` / `Space` | Pause / Resume pengiriman probe |
+| `o` | Masuk mode kustomisasi urutan & pilihan kolom statistik |
+| `j` / `k` atau `↑` / `↓` | Scroll daftar hop ke bawah / atas |
+| `q` / `Esc` / `Ctrl+C` | Keluar dari aplikasi |
+
+### Kustomisasi Kolom Statistik (`o`)
+
+Tekan `o` saat di mode TUI, lalu ketik kombinasi huruf kolom yang diinginkan dan tekan `Enter`:
+
+| Kode | Header | Deskripsi |
+|---|---|---|
+| `L` | `Loss%` | Persentase paket hilang (*packet loss*) |
+| `S` | `Snt` | Jumlah paket terkirim |
+| `R` | `Rcv` | Jumlah paket diterima |
+| `D` | `Drop` | Jumlah paket hilang/timeout |
+| `N` | `Last` | RTT terbaru (ms) |
+| `A` | `Avg` | Rata-rata RTT (ms) |
+| `B` | `Best` | RTT terbaik/terendah (ms) |
+| `W` | `Wrst` | RTT terburuk/tertinggi (ms) |
+| `V` | `StDev` | Standar deviasi RTT (ms) |
+| `J` | `Jttr` | Jitter saat ini (ms) |
+| `M` | `Javg` | Rata-rata jitter (ms) |
+| `X` | `Jmax` | Jitter maksimum (ms) |
+
+*Default kolom aktif:* `LSNABWV` (`Loss%`, `Snt`, `Last`, `Avg`, `Best`, `Wrst`, `StDev`).
+
+### Desktop GUI & Windows Installer
+
+- **Instalasi cepat di Windows**: Jalankan `mtr-rs-setup.exe`, pilih komponen (`CLI`, `GUI`, `Add to PATH`, shortcut Start Menu/Desktop), lalu klik **Install**. Setelah terpasang, Anda dapat menjalankan `mtr-rs` langsung dari PowerShell/CMD atau membuka **mtr-rs GUI** dari Desktop/Start Menu.
+- **Menjalankan GUI langsung**: Buka `mtr-rs-gui.exe` (atau lewat CLI dengan argumen target awal: `mtr-rs-gui.exe 1.1.1.1`).
+
+### Android APK
+
+1. Pasang `mtr-rs-release.apk` secara langsung di perangkat Android (atau melalui ADB):
+   ```bash
+   adb install -r mtr-rs-release.apk
+   ```
+2. Buka aplikasi **MTR Traceroute**, masukkan hostname/IP target (atau pilih dari riwayat target), atur toggle `DNS`, `IP (-b)`, `ASN (-z)`, serta mode `Auto / IPv4 / IPv6`, lalu tekan **Start**.
+
+---
+
+## Cara Build dari Source
+
+### Prasyarat Umum
+- **Rust Toolchain** (`rustup` + `cargo`, edisi 2021)
+- *(Opsional Cross-compile Windows dari Linux)*: `mingw-w64` dan target `x86_64-pc-windows-gnu`
+- *(Opsional Android APK)*: JDK 17, Android SDK (API 34), Android NDK, dan `cargo-ndk`
+
+### 1. Linux & Android (Termux)
+
+```bash
+cd mtr-rs
+./install.sh
+```
+Script ini akan mengompilasi binary release (`target/release/mtr-rs`) dan memasangnya ke `~/.local/bin/mtr-rs` (di Linux) atau `$PREFIX/bin/mtr-rs` (di Termux).
+
+Untuk turut membangun Desktop GUI di Linux:
+```bash
+cd mtr-rs
+cargo build --release --features gui --bin mtr-rs-gui
+```
+
+### 2. Windows (Native via PowerShell)
+
+Script `build-windows.ps1` mendukung toolchain MSVC maupun GNU (MSYS2 UCRT64/MinGW64) dan otomatis membangun ketiga binary (`mtr-rs.exe`, `mtr-rs-gui.exe`, dan `mtr-rs-setup.exe`):
+
+```powershell
+cd mtr-rs
+.\build-windows.ps1
+```
+
+### 3. Cross-Compile Windows dari Linux
+
+Pastikan target `x86_64-pc-windows-gnu` dan linker `mingw-w64` sudah terpasang:
+```bash
+rustup target add x86_64-pc-windows-gnu
+cd mtr-rs
+./build-windows-from-linux.sh
+```
+
+### 4. Android APK
+
+**Langkah 1 — Build Native Library Rust (`libmtr_core.so`):**
+```bash
+rustup target add aarch64-linux-android armv7-linux-androideabi
+cargo install cargo-ndk
+cd mtr-android
+./build-rust-ndk.sh
+```
+*(Alternatif build cepat tanpa NDK via Termux tersedia di [mtr-android/README.md](mtr-android/README.md)).*
+
+**Langkah 2 — Build Signed Release APK:**
+```bash
+cd mtr-android
+./build-release.sh
+```
+Output signed APK akan tersimpan di `mtr-rs-release.apk`. Untuk build debug:
+```bash
+cd mtr-android
+./gradlew assembleDebug
+```
+
+---
+
+## Arsitektur Singkat
+
+1. **Probe Loop (`probe.rs`, `probe_unix.rs`, `probe_windows.rs`)**:
+   - Mengirimkan paket ICMP Echo dengan TTL bertahap (`1..=max_ttl`) secara konkuren per siklus.
+   - Mendeteksi *ICMP Time Exceeded* (hop perantara) maupun *ICMP Echo Reply* (host tujuan) secara akurat pada IPv4 dan IPv6.
+2. **State & Statistik (`stats.rs`)**:
+   - Menyimpan histori hingga 120 sampel per hop, menghitung metrik RTT/loss/jitter secara *real-time*, dan menjalankan thread background untuk resolusi Reverse DNS tanpa memblokir UI.
+3. **ASN Cache (`asn.rs`)**:
+   - Mengelompokkan alamat IP hop dan melakukan query batch ke server WHOIS Team Cymru (`whois.cymru.com:43`) dengan caching lokal.
+4. **JNI Bridge (`mtr-android/rust-core/` & `MtrBridge.kt`)**:
+   - Mengekspos engine probing Rust yang sama ke aplikasi Android Kotlin/Jetpack Compose melalui pustaka dinamis `libmtr_core.so`.
+
+---
+
+## Troubleshooting & Catatan Teknis
+
+- **Linux tanpa root menggunakan `ping` alih-alih `dgram-icmp`?**
+  Pastikan kernel mengizinkan unprivileged ICMP sockets untuk grup user Anda:
+  ```bash
+  sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+  ```
+- **Ingin menggunakan `raw-icmp` di Linux tanpa menjalankan sebagai `root`?**
+  Berikan capability `cap_net_raw` ke binary:
+  ```bash
+  sudo setcap cap_net_raw+ep ~/.local/bin/mtr-rs
+  ```
+- **Hop menampilkan `???` atau `100% Loss` di tengah rute?**
+  Hal ini normal jika router perantara membatasi atau memblokir balasan ICMP *Time Exceeded* (rate-limiting/firewall), selama hop tujuan akhir tetap merespons dengan normal.
+- **Dokumentasi Sub-Proyek**:
+  - Detail CLI/TUI: [mtr-rs/README.md](mtr-rs/README.md)
+  - Detail Android APK: [mtr-android/README.md](mtr-android/README.md)
