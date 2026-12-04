@@ -4,7 +4,7 @@
 ![Language](https://img.shields.io/badge/rust-2021-orange?logo=rust)
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android-brightgreen)
 
-**My Traceroute (MTR)** lintas platform yang cepat dan ringan, ditulis dengan **Rust** — tersedia dalam bentuk **CLI / TUI**, **Desktop GUI**, **Windows Installer Wizard**, **Android Termux**, dan **Android Native APK (Rust JNI + Jetpack Compose)**.
+**My Traceroute (MTR)** lintas platform yang cepat dan ringan, ditulis dengan **Rust** — tersedia dalam bentuk **CLI / TUI**, **Desktop GUI (Linux & Windows)**, **Installer Wizard (Linux & Windows)**, **Android Termux**, dan **Android Native APK (Rust JNI + Jetpack Compose)**.
 
 ---
 
@@ -19,7 +19,7 @@
   - [Opsi Baris Perintah (Flags)](#opsi-baris-perintah-flags)
   - [Shortcut Keyboard (Mode TUI)](#shortcut-keyboard-mode-tui)
   - [Kustomisasi Kolom Statistik (`o`)](#kustomisasi-kolom-statistik-o)
-  - [Desktop GUI & Windows Installer](#desktop-gui--windows-installer)
+  - [Desktop GUI & Installer (Linux & Windows)](#desktop-gui--installer-linux--windows)
   - [Android APK](#android-apk)
 - [Cara Build dari Source](#cara-build-dari-source)
 - [Arsitektur Singkat](#arsitektur-singkat)
@@ -43,13 +43,14 @@
   - Kustomisasi urutan & kolom statistik secara langsung (`o`), pause/resume (`p`), reset (`r`), dan scroll hop.
   - Mode **Report non-interaktif** (`-r` / `-w`) untuk skrip, logging, atau otomatisasi.
   - Mode **Prompt Interaktif** otomatis jika dijalankan tanpa argumen target.
-- **Desktop GUI (`mtr-rs-gui`)**:
-  - Aplikasi grafis native ringan berbasis `eframe` (`egui`) dengan dukungan **Dark / Light Mode**.
+- **Desktop GUI (`mtr-rs-gui`) — Linux & Windows**:
+  - Aplikasi grafis native ringan berbasis `eframe` (`egui`) (X11/Wayland di Linux, native OpenGL di Windows) dengan dukungan **Dark / Light Mode**.
   - Pilihan tampilan **Table**, **Bars**, dan **History**, daftar target terbaru (*recent targets*), pengaturan IPv4/IPv6, interval, max TTL, dan timeout.
   - Ekspor hasil cepat lewat tombol **Copy CSV** dan **Copy TXT**.
-- **Windows Installer Wizard (`mtr-rs-setup.exe`)**:
-  - Installer mandiri (*self-contained*) yang membundel `mtr-rs.exe` dan `mtr-rs-gui.exe` (terkompresi gzip).
-  - Mendukung penambahan otomatis ke `PATH`, pembuatan shortcut Start Menu & Desktop, serta registrasi Uninstaller di Windows.
+- **Installer Wizard (`mtr-rs-setup`) — Linux & Windows**:
+  - Installer mandiri (*self-contained*) berbasis GUI yang membundel CLI dan Desktop GUI (terkompresi gzip), serta mendukung mode `--silent` dan `--uninstall`.
+  - **Linux (`mtr-rs-setup-linux-x86_64`)**: Instalasi per-user tanpa `sudo` ke `~/.local/share/mtr-rs`, symlink ke `~/.local/bin`, launcher Application Menu (`.desktop`), ikon SVG, shortcut Desktop, dan uninstaller (`mtr-rs-uninstall`).
+  - **Windows (`mtr-rs-setup.exe`)**: Instalasi per-user tanpa Administrator, opsi penambahan ke User `PATH`, shortcut Start Menu & Desktop, serta registrasi Uninstaller di Windows Settings.
 - **Android Native APK (`mtr-android/`)**:
   - Engine inti **Rust (`libmtr_core.so` via JNI)** dipadukan dengan UI **Jetpack Compose (Material 3)** bergaya terminal klasik MTR.
   - Mendukung Android 7.0+ (`minSdk 24`, `targetSdk 34`), kontrol `Start/Stop`, `Pause/Resume`, `Reset`, pemilihan mode `Auto / IPv4 / IPv6`, serta penyimpanan riwayat host/IP dan preferensi secara persisten.
@@ -60,7 +61,7 @@
 
 | Platform | Varian | Backend Probing | Hak Akses |
 |---|---|---|---|
-| **Linux** (`x86_64`) | CLI / TUI (`mtr-rs`), GUI opsional | `raw-icmp` → `dgram-icmp` (`IP_RECVERR`) → `ping` | Tanpa root (`dgram-icmp` / `ping`), atau root (`raw-icmp`) |
+| **Linux** (`x86_64`) | CLI / TUI (`mtr-rs-linux-x86_64`), GUI (`mtr-rs-gui-linux-x86_64`), Installer (`mtr-rs-setup-linux-x86_64`) | `raw-icmp` → `dgram-icmp` (`IP_RECVERR`) → `ping` | Tanpa root (`dgram-icmp` / `ping`), atau root (`raw-icmp`) |
 | **Windows** (`x86_64`) | CLI / TUI (`mtr-rs.exe`), GUI (`mtr-rs-gui.exe`), Installer (`mtr-rs-setup.exe`) | Native `iphlpapi.dll` (`IcmpSendEcho` / `Icmp6SendEcho2`) → `ping.exe` | **Tanpa Administrator** |
 | **Android (Termux)** (`arm64`) | CLI / TUI (`mtr-rs-android-arm64`) | `raw-icmp` → `dgram-icmp` → `ping` | Tanpa root atau root |
 | **Android (APK)** (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | Native App (`mtr-rs-release.apk`) | Rust JNI (`libmtr_core.so`): `dgram-icmp` (`IP_RECVERR`) → `ping` | **Tanpa root** |
@@ -74,6 +75,8 @@ File release yang tersedia di direktori root repositori:
 | File | Platform | Deskripsi |
 |---|---|---|
 | `mtr-rs-linux-x86_64` | Linux x86_64 | Binary CLI & TUI untuk Linux |
+| `mtr-rs-gui-linux-x86_64` | Linux x86_64 | Aplikasi Desktop GUI Linux (`egui`, X11/Wayland) |
+| `mtr-rs-setup-linux-x86_64` | Linux x86_64 | Linux Installer & Uninstaller Wizard (CLI + GUI + `.desktop` + ikon) |
 | `mtr-rs-windows-x86_64.exe` | Windows x86_64 | Binary CLI & TUI hasil cross-compile |
 | `mtr-rs.exe` | Windows x86_64 | Binary CLI & TUI Windows |
 | `mtr-rs-gui.exe` | Windows x86_64 | Aplikasi Desktop GUI Windows (`egui`) |
@@ -91,15 +94,16 @@ File release yang tersedia di direktori root repositori:
 │   ├── src/
 │   │   ├── main.rs                 # Entry point CLI/TUI, parser argumen, & report mode
 │   │   ├── ui.rs                   # Antarmuka terminal interaktif (crossterm)
-│   │   ├── gui_main.rs             # Entry point Desktop GUI (eframe/egui)
-│   │   ├── setup_main.rs           # Entry point Windows Installer & Uninstaller Wizard
+│   │   ├── gui_main.rs             # Entry point Desktop GUI lintas platform (eframe/egui)
+│   │   ├── setup_main.rs           # Entry point Installer & Uninstaller Wizard (Linux & Windows)
 │   │   ├── probe.rs                # Abstraksi konfigurasi & dispatch backend probing
 │   │   ├── probe_unix.rs           # Implementasi raw-icmp, dgram-icmp, & ping (Linux/Android)
 │   │   ├── probe_windows.rs        # Implementasi iphlpapi.dll & ping.exe (Windows)
 │   │   ├── stats.rs                # Kalkulasi RTT/jitter/Welford StDev & DNS cache asinkron
 │   │   └── asn.rs                  # Lookup ASN via Team Cymru Bulk WHOIS TCP
 │   ├── .github/workflows/          # GitHub Actions CI untuk build Linux & Windows
-│   ├── install.sh                  # Script build & install lokal untuk Linux / Termux
+│   ├── install.sh                  # Script build & install CLI lokal untuk Linux / Termux
+│   ├── build-linux.sh              # Script build CLI + GUI + Installer di Linux
 │   ├── build-windows.ps1           # Script build CLI + GUI + Installer di Windows
 │   └── build-windows-from-linux.sh # Script cross-compile Windows dari Linux (mingw-w64)
 ├── mtr-android/                    # Proyek Android APK (Kotlin + Jetpack Compose + Rust JNI)
@@ -195,10 +199,26 @@ Tekan `o` saat di mode TUI, lalu ketik kombinasi huruf kolom yang diinginkan dan
 
 *Default kolom aktif:* `LSNABWV` (`Loss%`, `Snt`, `Last`, `Avg`, `Best`, `Wrst`, `StDev`).
 
-### Desktop GUI & Windows Installer
+### Desktop GUI & Installer (Linux & Windows)
 
-- **Instalasi cepat di Windows**: Jalankan `mtr-rs-setup.exe`, pilih komponen (`CLI`, `GUI`, `Add to PATH`, shortcut Start Menu/Desktop), lalu klik **Install**. Setelah terpasang, Anda dapat menjalankan `mtr-rs` langsung dari PowerShell/CMD atau membuka **mtr-rs GUI** dari Desktop/Start Menu.
-- **Menjalankan GUI langsung**: Buka `mtr-rs-gui.exe` (atau lewat CLI dengan argumen target awal: `mtr-rs-gui.exe 1.1.1.1`).
+- **Linux Installer (`mtr-rs-setup-linux-x86_64`)**:
+  ```bash
+  # Jalankan GUI Installer Wizard
+  ./mtr-rs-setup-linux-x86_64
+
+  # Instalasi / uninstall otomatis tanpa GUI (silent)
+  ./mtr-rs-setup-linux-x86_64 --silent
+  mtr-rs-uninstall --uninstall --silent
+  ```
+  Installer akan memasang `mtr-rs` & `mtr-rs-gui` ke `~/.local/share/mtr-rs`, membuat symlink di `~/.local/bin`, memasang ikon SVG, serta mendaftarkan launcher di Application Menu & Desktop tanpa memerlukan `sudo`.
+- **Menjalankan Linux Desktop GUI langsung**:
+  ```bash
+  ./mtr-rs-gui-linux-x86_64
+  # Atau langsung dengan target awal:
+  ./mtr-rs-gui-linux-x86_64 1.1.1.1
+  ```
+- **Windows Installer (`mtr-rs-setup.exe`)**: Jalankan `mtr-rs-setup.exe`, pilih komponen (`CLI`, `GUI`, `Add to PATH`, shortcut Start Menu/Desktop), lalu klik **Install**.
+- **Menjalankan Windows Desktop GUI langsung**: Buka `mtr-rs-gui.exe` (atau lewat CLI dengan argumen target awal: `mtr-rs-gui.exe 1.1.1.1`).
 
 ### Android APK
 
@@ -219,17 +239,18 @@ Tekan `o` saat di mode TUI, lalu ketik kombinasi huruf kolom yang diinginkan dan
 
 ### 1. Linux & Android (Termux)
 
+Untuk membangun **paket lengkap Desktop Linux** (`mtr-rs-linux-x86_64`, `mtr-rs-gui-linux-x86_64`, dan `mtr-rs-setup-linux-x86_64`):
+```bash
+cd mtr-rs
+./build-linux.sh
+```
+
+Atau jika hanya ingin membangun & memasang CLI/TUI di Linux / Termux:
 ```bash
 cd mtr-rs
 ./install.sh
 ```
-Script ini akan mengompilasi binary release (`target/release/mtr-rs`) dan memasangnya ke `~/.local/bin/mtr-rs` (di Linux) atau `$PREFIX/bin/mtr-rs` (di Termux).
-
-Untuk turut membangun Desktop GUI di Linux:
-```bash
-cd mtr-rs
-cargo build --release --features gui --bin mtr-rs-gui
-```
+Script `install.sh` akan mengompilasi binary release (`target/release/mtr-rs`) dan memasangnya ke `~/.local/bin/mtr-rs` (di Linux) atau `$PREFIX/bin/mtr-rs` (di Termux).
 
 ### 2. Windows (Native via PowerShell)
 
