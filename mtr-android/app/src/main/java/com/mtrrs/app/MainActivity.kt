@@ -280,6 +280,7 @@ fun MainAppScreen() {
     var spikeThresh by remember { mutableIntStateOf(HostStore.loadSpikeThreshold(ctx)) }
 
     var showSettings by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
     var showDoctor by remember { mutableStateOf(false) }
     var doctorRunning by remember { mutableStateOf(false) }
     var doctorText by remember { mutableStateOf("") }
@@ -324,6 +325,20 @@ fun MainAppScreen() {
                         fontFamily = FontFamily.Monospace
                     )
                 }
+            }
+
+            // Compact Help (?) button
+            Box(
+                modifier = Modifier
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(TopBarBg)
+                    .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
+                    .clickable { showHelp = true }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("?", color = AccentYellow, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
             }
 
             // Compact Settings / Theme / Font / Doctor modal trigger
@@ -562,6 +577,92 @@ fun MainAppScreen() {
             }
         )
     }
+
+    // Help / Query Format Guide Dialog
+    if (showHelp) {
+        val helpEntries = listOf(
+            Triple(
+                "mtr IP | HOST",
+                listOf("1.1.1.1", "example.com", "103.250.11.168:22020"),
+                "Tab MTR: Traceroute & monitoring latency/loss/jitter real-time (IPv4/IPv6). Jika memakai format IP:PORT (mis. 103.250.11.168:22020), otomatis cek status port TCP (OPEN/CLOSED/FILTERED) sambil menjalankan MTR."
+            ),
+            Triple(
+                "tcp IP:PORT  |  tcp6 HOST:PORT",
+                listOf("103.250.11.168:22020", "[2607:f8b0::2]:80", "example.com:443", "example.com"),
+                "Tab TOOLS -> TCP: Tes aksesibilitas & latency port TCP. PORT boleh dikosongkan (default 80). Aktifkan toggle IPv6 untuk memaksa IPv6 (setara tcp6)."
+            ),
+            Triple(
+                "dig HOST [TYPE] [@NAMESERVER]",
+                listOf("example.com A", "example.com AAAA", "1.1.1.1 PTR", "cloudflare.com MX"),
+                "Tab DIG: DNS record lookup (A, AAAA, CNAME, TXT, MX, NS, PTR, CAA, SOA, SRV, DNSKEY, ANY) dengan dukungan custom resolver, +tcp, +dnssec, dan +trace."
+            ),
+            Triple(
+                "nmap TARGET  (Port Scanner)",
+                listOf("103.250.11.168 (port 22020)", "example.com (Top 100)", "192.168.1.0/24"),
+                "Tab NMAP: Pemindaian port TCP Connect & banner grabbing (-sV) tanpa root."
+            ),
+            Triple(
+                "ssl | route | whois | ipcalc",
+                listOf("SSL: cloudflare.com:443", "WHOIS: 103.250.11.168", "IPCALC: 192.168.1.0/24"),
+                "Tab TOOLS: Inspeksi sertifikat SSL/TLS, tabel routing lokal, query WHOIS domain/IP/ASN, dan kalkulator subnet CIDR."
+            )
+        )
+        AlertDialog(
+            onDismissRequest = { showHelp = false },
+            containerColor = CardBg,
+            titleContentColor = AccentCyan,
+            textContentColor = TextPrimary,
+            title = {
+                Text(
+                    "Help — Format Query & Panduan",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Query format: <COMMAND> <SUBJECT>",
+                        color = AccentYellow,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    helpEntries.forEach { (query, examples, desc) ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(InputBg)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("QUERY: $query", color = AccentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text("EXAMPLES:", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            examples.forEach { ex ->
+                                Text("  $ex", color = AccentGreen, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            Text("DESCRIPTION:", color = TextMuted, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            Text(desc, color = TextPrimary, fontSize = 10.sp, lineHeight = 14.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHelp = false }) {
+                    Text("Tutup", color = AccentCyan, fontFamily = FontFamily.Monospace)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -611,18 +712,19 @@ fun MtrTerminalScreen() {
     }
 
     fun startTrace(hostOverride: String? = null) {
-        val host = (hostOverride ?: target).trim()
-        if (host.isEmpty()) {
+        val rawInput = (hostOverride ?: target).trim()
+        if (rawInput.isEmpty()) {
             errorMsg = "Target host tidak boleh kosong"
             return
         }
+        val (host, parsedPort) = NetTools.parseHostPort(rawInput)
         replayMode = false
-        statusToast = null
+        statusToast = if (parsedPort != null) "TCP :$parsedPort checking..." else null
         expandedTtl = null
         tracker.reset()
         extrasMap = emptyMap()
-        target = host
-        history = HostStore.addHost(ctx, host, history)
+        target = rawInput
+        history = HostStore.addHost(ctx, rawInput, history)
         HostStore.saveOptions(ctx, ipMode, resolveDns, showIps, showAsn)
         errorMsg = null
         scope.launch {
@@ -631,6 +733,17 @@ fun MtrTerminalScreen() {
             }
             if (err.isNotEmpty()) {
                 errorMsg = err
+            }
+        }
+        if (parsedPort != null) {
+            scope.launch {
+                val tcpSummary = withContext(Dispatchers.IO) {
+                    NetTools.runTcpTest(rawInput, forceV6 = (ipMode == 2), count = 1, timeoutMs = 2000)
+                }
+                val statusLine = tcpSummary.lineSequence()
+                    .firstOrNull { it.trim().startsWith("seq=1") || it.startsWith("Status:") || it.startsWith("Error:") }
+                    ?.trim() ?: "TCP :$parsedPort selesai"
+                statusToast = "TCP :$parsedPort -> $statusLine"
             }
         }
     }
@@ -2122,7 +2235,13 @@ fun ToolsTerminalScreen() {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=SSL, 1=ROUTE, 2=WHOIS, 3=IPCALC
+    var subTab by remember { mutableIntStateOf(0) } // 0=SSL, 1=ROUTE, 2=WHOIS, 3=IPCALC, 4=TCP
+
+    // TCP Port Test state
+    var tcpTarget by remember { mutableStateOf("103.250.11.168:22020") }
+    var tcpForceV6 by remember { mutableStateOf(false) }
+    var tcpLoading by remember { mutableStateOf(false) }
+    var tcpOutput by remember { mutableStateOf("") }
 
     // SSL state
     var sslHost by remember { mutableStateOf("cloudflare.com") }
@@ -2156,7 +2275,7 @@ fun ToolsTerminalScreen() {
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            listOf("SSL/TLS", "ROUTE", "WHOIS", "IPCALC").forEachIndexed { idx, lbl ->
+            listOf("SSL/TLS", "ROUTE", "WHOIS", "IPCALC", "TCP").forEachIndexed { idx, lbl ->
                 MiniTogglePill(
                     label = lbl,
                     active = subTab == idx,
@@ -2435,6 +2554,108 @@ fun ToolsTerminalScreen() {
                         }
                         item {
                             Text(res.raw, color = TextMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)
+                        }
+                    }
+                }
+            }
+            4 -> {
+                // TCP / TCP6 Port Accessibility Test
+                fun runTcp() {
+                    val t = tcpTarget.trim()
+                    if (t.isEmpty() || tcpLoading) return
+                    tcpLoading = true
+                    scope.launch {
+                        tcpOutput = withContext(Dispatchers.IO) {
+                            NetTools.runTcpTest(t, forceV6 = tcpForceV6, count = 4, timeoutMs = 2000)
+                        }
+                        tcpLoading = false
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(TopBarBg)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(InputBg)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        BasicTextField(
+                            value = tcpTarget,
+                            onValueChange = { tcpTarget = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                            cursorBrush = SolidColor(AccentCyan),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { runTcp() }),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (tcpTarget.isEmpty()) {
+                                    Text("IP:PORT / host:port (default :80)", color = TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                                }
+                                inner()
+                            }
+                        )
+                    }
+                    MiniTogglePill(
+                        label = if (tcpForceV6) "TCP6" else "TCP",
+                        active = tcpForceV6,
+                        activeBg = AccentYellow,
+                        onClick = { tcpForceV6 = !tcpForceV6 }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (tcpLoading) BorderSubtle else AccentGreen)
+                            .clickable(enabled = !tcpLoading) { runTcp() }
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (tcpLoading) "..." else "TEST",
+                            color = if (IsDarkTheme) Color.Black else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+                HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (tcpOutput.isEmpty()) {
+                        Text(
+                            "Masukkan IP:PORT atau HOST:PORT lalu tekan TEST.\nContoh:\n  103.250.11.168:22020\n  [2607:f8b0::2]:80\n  example.com:443\n  example.com (default port 80)\nAktifkan toggle TCP6 untuk paksa IPv6.",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp
+                        )
+                    } else {
+                        Text(
+                            tcpOutput,
+                            color = TextPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            lineHeight = 16.sp
+                        )
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(tcpOutput)) }) {
+                            Text("COPY OUTPUT", color = AccentCyan, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }

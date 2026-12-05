@@ -657,4 +657,111 @@ object NetTools {
             AndroidIpCalcResult(ok = false, error = e.message ?: e.javaClass.simpleName)
         }
     }
+
+    /**
+     * Parse target string with optional port:
+     * - 103.250.11.168:22020 -> ("103.250.11.168", 22020)
+     * - [2607:f8b0::2]:80    -> ("2607:f8b0::2", 80)
+     * - example.com:443      -> ("example.com", 443)
+     * - 2607:f8b0::2         -> ("2607:f8b0::2", null)
+     */
+    fun parseHostPort(raw: String): Pair<String, Int?> {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith('[')) {
+            val end = trimmed.indexOf(']')
+            if (end > 1) {
+                val host = trimmed.substring(1, end)
+                val after = trimmed.substring(end + 1)
+                if (after.startsWith(':')) {
+                    val p = after.substring(1).toIntOrNull()
+                    if (p != null && p in 1..65535) return host to p
+                }
+                return host to null
+            }
+        }
+        val lastColon = trimmed.lastIndexOf(':')
+        if (lastColon > 0 && trimmed.indexOf(':') == lastColon) {
+            val p = trimmed.substring(lastColon + 1).toIntOrNull()
+            if (p != null && p in 1..65535) {
+                return trimmed.substring(0, lastColon) to p
+            }
+        }
+        return trimmed to null
+    }
+
+    fun runTcpTest(
+        targetRaw: String,
+        forceV6: Boolean = false,
+        count: Int = 4,
+        timeoutMs: Int = 2000
+    ): String {
+        val trimmed = targetRaw.trim()
+        if (trimmed.isEmpty()) return "Error: Target kosong (contoh: 103.250.11.168:22020)"
+        val (host, parsedPort) = parseHostPort(trimmed)
+        val port = parsedPort ?: 80
+
+        return try {
+            val addrs = InetAddress.getAllByName(host)
+            val chosen = if (forceV6) {
+                addrs.firstOrNull { it is Inet6Address }
+                    ?: return "Error: Tidak ditemukan alamat IPv6 untuk '$host'"
+            } else {
+                addrs.firstOrNull()
+                    ?: return "Error: Gagal resolve '$host'"
+            }
+            val ipText = chosen.hostAddress ?: host
+            val disp = if (chosen is Inet6Address) "[$ipText]:$port" else "$ipText:$port"
+
+            val sb = StringBuilder()
+            sb.append("TCP probe to $host:$port ($disp) — $count probes, timeout ${timeoutMs / 1000.0}s\n")
+            var openCnt = 0
+            var closedCnt = 0
+            var failCnt = 0
+            val rtts = mutableListOf<Double>()
+
+            for (seq in 1..count.coerceIn(1, 20)) {
+                val t0 = System.nanoTime()
+                val sock = Socket()
+                try {
+                    sock.connect(InetSocketAddress(chosen, port), timeoutMs)
+                    val ms = (System.nanoTime() - t0) / 1_000_000.0
+                    openCnt++
+                    rtts.add(ms)
+                    sb.append(String.format(Locale.US, "  seq=%-2d  %-26s  OPEN      time=%.2f ms\n", seq, disp, ms))
+                } catch (e: java.net.ConnectException) {
+                    val ms = (System.nanoTime() - t0) / 1_000_000.0
+                    closedCnt++
+                    rtts.add(ms)
+                    sb.append(String.format(Locale.US, "  seq=%-2d  %-26s  CLOSED    time=%.2f ms (refused)\n", seq, disp, ms))
+                } catch (e: Exception) {
+                    val ms = (System.nanoTime() - t0) / 1_000_000.0
+                    failCnt++
+                    val reason = if (e is java.net.SocketTimeoutException) "timeout" else "unreachable"
+                    sb.append(String.format(Locale.US, "  seq=%-2d  %-26s  FILTERED  time=%.2f ms (%s)\n", seq, disp, ms, reason))
+                } finally {
+                    try { sock.close() } catch (_: Exception) {}
+                }
+                if (seq < count) {
+                    try { Thread.sleep(350) } catch (_: InterruptedException) {}
+                }
+            }
+
+            val overall = when {
+                openCnt > 0 -> "UP (OPEN)"
+                closedCnt > 0 -> "HOST UP / PORT CLOSED"
+                else -> "DOWN / FILTERED"
+            }
+            sb.append("\n--- $disp TCP statistics ---\n")
+            sb.append("Status: $overall | sent=$count, open=$openCnt, closed=$closedCnt, filtered=$failCnt\n")
+            if (rtts.isNotEmpty()) {
+                val min = rtts.min()
+                val max = rtts.max()
+                val avg = rtts.average()
+                sb.append(String.format(Locale.US, "RTT: min=%.2f ms, avg=%.2f ms, max=%.2f ms\n", min, avg, max))
+            }
+            sb.toString()
+        } catch (e: Exception) {
+            "Error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
 }
