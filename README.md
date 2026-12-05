@@ -20,6 +20,7 @@
   - [Shortcut Keyboard (Mode TUI)](#shortcut-keyboard-mode-tui)
   - [Kustomisasi Kolom Statistik (`o`)](#kustomisasi-kolom-statistik-o)
   - [Desktop GUI & Installer (Linux & Windows)](#desktop-gui--installer-linux--windows)
+  - [Raspberry Pi & Linux ARM (`arm64` / `armv7` / `armv6`)](#raspberry-pi--linux-arm-arm64--armv7--armv6)
   - [Android APK](#android-apk)
 - [Cara Build dari Source](#cara-build-dari-source)
 - [Arsitektur Singkat](#arsitektur-singkat)
@@ -69,6 +70,7 @@
 | Platform | Varian | Backend Probing | Hak Akses |
 |---|---|---|---|
 | **Linux** (`x86_64`) | CLI / TUI (`mtr-rs-linux-x86_64`), GUI (`mtr-rs-gui-linux-x86_64`), Installer (`mtr-rs-setup-linux-x86_64`) | `raw-icmp` → `dgram-icmp` (`IP_RECVERR`) → `ping` | Tanpa root (`dgram-icmp` / `ping`), atau root (`raw-icmp`) |
+| **Linux ARM / Raspberry Pi** (`arm64`, `armv7`, `armv6`) | CLI / TUI static musl (`mtr-rs-linux-arm64`, `mtr-rs-linux-armv7`, `mtr-rs-linux-armv6`) | `raw-icmp` → `dgram-icmp` (`IP_RECVERR`) → `ping` | Tanpa root (`dgram-icmp` / `ping`), atau root (`raw-icmp`) |
 | **Windows** (`x86_64`) | CLI / TUI (`mtr-rs.exe`), GUI (`mtr-rs-gui.exe`), Installer (`mtr-rs-setup.exe`) | Native `iphlpapi.dll` (`IcmpSendEcho` / `Icmp6SendEcho2`) → `ping.exe` | **Tanpa Administrator** |
 | **Android (Termux)** (`arm64`) | CLI / TUI (`mtr-rs-android-arm64`) | `raw-icmp` → `dgram-icmp` → `ping` | Tanpa root atau root |
 | **Android (APK)** (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | Native App (`mtr-rs-release.apk`) | Rust JNI (`libmtr_core.so`): `dgram-icmp` (`IP_RECVERR`) → `ping` | **Tanpa root** |
@@ -82,6 +84,9 @@ File release yang tersedia di direktori root repositori:
 | File | Platform | Deskripsi |
 |---|---|---|
 | `mtr-rs-linux-x86_64` | Linux x86_64 | Binary CLI & TUI untuk Linux |
+| `mtr-rs-linux-arm64` | Linux ARM64 (static musl) | Binary CLI & TUI untuk Raspberry Pi 3/4/5 (64-bit) & Linux ARM64 |
+| `mtr-rs-linux-armv7` | Linux ARMv7 (static musl) | Binary CLI & TUI untuk Raspberry Pi 2/3/4/Zero 2 W (32-bit) |
+| `mtr-rs-linux-armv6` | Linux ARMv6 (static musl) | Binary CLI & TUI untuk Raspberry Pi 1 / Zero / Zero W (32-bit) |
 | `mtr-rs-gui-linux-x86_64` | Linux x86_64 | Aplikasi Desktop GUI Linux (`egui`, X11/Wayland) |
 | `mtr-rs-setup-linux-x86_64` | Linux x86_64 | Linux Installer & Uninstaller Wizard (CLI + GUI + `.desktop` + ikon) |
 | `mtr-rs-windows-x86_64.exe` | Windows x86_64 | Binary CLI & TUI hasil cross-compile |
@@ -115,6 +120,7 @@ File release yang tersedia di direktori root repositori:
 │   ├── install.sh                  # Script build & install CLI lokal untuk Linux / Termux
 │   ├── install.ps1                 # Script build & install CLI lokal untuk Windows (PowerShell)
 │   ├── build-linux.sh              # Script build CLI + GUI + Installer di Linux
+│   ├── build-arm-linux.sh          # Script cross-compile CLI/TUI Linux ARM64/ARMv7/ARMv6 (musl)
 │   ├── build-windows.ps1           # Script build CLI + GUI + Installer di Windows
 │   └── build-windows-from-linux.sh # Script cross-compile Windows dari Linux (mingw-w64)
 ├── mtr-android/                    # Proyek Android APK (Kotlin + Jetpack Compose + Rust JNI)
@@ -253,6 +259,32 @@ Tekan `o` saat di mode TUI, lalu ketik kombinasi huruf kolom yang diinginkan dan
   Installer akan memasang `mtr-rs.exe` & `mtr-rs-gui.exe` ke `%LOCALAPPDATA%\Programs\mtr-rs`, menambahkan ke User `PATH`, membuat shortcut Start Menu & Desktop, serta mendaftarkan Uninstaller di Windows Settings tanpa memerlukan Administrator.
 - **Menjalankan Windows Desktop GUI langsung**: Buka `mtr-rs-gui.exe` (atau lewat CLI dengan argumen target awal: `mtr-rs-gui.exe 1.1.1.1`).
 
+### Raspberry Pi & Linux ARM (`arm64` / `armv7` / `armv6`)
+
+Binary Linux ARM dibangun secara **static (`musl`)** sehingga langsung berjalan di Raspberry Pi OS, Debian, Ubuntu, Alpine, maupun OpenWrt tanpa bergantung pada versi `glibc`.
+
+1. **Cek arsitektur OS pada perangkat target**:
+   ```bash
+   uname -m && getconf LONG_BIT
+   ```
+   Pilih binary yang sesuai:
+   - `aarch64` / `64` (Raspberry Pi 3/4/5 OS 64-bit, SBC/server ARM64) → `mtr-rs-linux-arm64`
+   - `armv7l` / `32` (Raspberry Pi 2/3/4/Zero 2 W OS 32-bit) → `mtr-rs-linux-armv7`
+   - `armv6l` / `32` (Raspberry Pi 1 / Zero / Zero W OS 32-bit) → `mtr-rs-linux-armv6`
+
+2. **Deploy & jalankan via SSH**:
+   ```bash
+   # Contoh untuk ARM64 (ganti dengan mtr-rs-linux-armv7 atau mtr-rs-linux-armv6 jika 32-bit)
+   scp mtr-rs-linux-arm64 root@<IP_TARGET>:/usr/local/bin/mtr-rs
+   ssh root@<IP_TARGET> "chmod +x /usr/local/bin/mtr-rs"
+
+   # Mode TUI interaktif (gunakan -t untuk alokasi TTY)
+   ssh -t root@<IP_TARGET> "mtr-rs 1.1.1.1"
+
+   # Mode report non-interaktif (5 siklus)
+   ssh root@<IP_TARGET> "mtr-rs -r -c 5 1.1.1.1"
+   ```
+
 ### Android APK
 
 1. Pasang `mtr-rs-release.apk` secara langsung di perangkat Android (atau melalui ADB):
@@ -301,7 +333,16 @@ cd mtr-rs
 ```
 Script `install.ps1` akan mengompilasi `mtr-rs.exe`, memasangnya ke `%LOCALAPPDATA%\Programs\mtr-rs\mtr-rs.exe`, dan menambahkannya ke User `PATH`.
 
-### 3. Cross-Compile Windows dari Linux
+### 3. Cross-Compile Linux ARM32 (Raspberry Pi) & ARM64
+
+Binary static musl (`mtr-rs-linux-arm64`, `mtr-rs-linux-armv7`, `mtr-rs-linux-armv6`) dapat di-build langsung dari Linux x86_64 menggunakan `rust-lld` bawaan Rust tanpa perlu cross-GCC eksternal:
+```bash
+rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf arm-unknown-linux-musleabihf
+cd mtr-rs
+./build-arm-linux.sh
+```
+
+### 4. Cross-Compile Windows dari Linux
 
 Pastikan target `x86_64-pc-windows-gnu` dan linker `mingw-w64` sudah terpasang:
 ```bash
@@ -310,7 +351,7 @@ cd mtr-rs
 ./build-windows-from-linux.sh
 ```
 
-### 4. Android APK
+### 5. Android APK
 
 **Langkah 1 — Build Native Library Rust (`libmtr_core.so`):**
 ```bash
@@ -350,6 +391,8 @@ cd mtr-android
 
 ## Troubleshooting & Catatan Teknis
 
+- **Muncul `cannot execute binary file: Exec format error` di Raspberry Pi / Linux ARM?**
+  Arsitektur OS tidak cocok dengan binary yang disalin (misalnya OS 32-bit `armv6l`/`armv7l` menjalankan binary `arm64`). Cek dengan `uname -m && getconf LONG_BIT` lalu pilih `mtr-rs-linux-armv6`, `mtr-rs-linux-armv7`, atau `mtr-rs-linux-arm64` yang sesuai.
 - **Linux tanpa root menggunakan `ping` alih-alih `dgram-icmp`?**
   Pastikan kernel mengizinkan unprivileged ICMP sockets untuk grup user Anda:
   ```bash
