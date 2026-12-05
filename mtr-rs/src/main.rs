@@ -25,7 +25,9 @@ use clap::{Parser, ValueEnum};
 use clap::Parser;
 
 use crate::asn::AsnCache;
-use crate::probe::{detect_backend, run_probe_loop, BackendKind, ProbeConfig};
+use crate::probe::{
+    detect_backend, parse_target_host_port, run_probe_loop, BackendKind, ProbeConfig,
+};
 use crate::stats::{detect_local_ip, get_local_hostname, DnsCache, MtrState};
 
 #[cfg(unix)]
@@ -35,6 +37,7 @@ enum CliBackend {
     Raw,
     Dgram,
     Ping,
+    Tcp,
 }
 
 #[cfg(unix)]
@@ -45,6 +48,7 @@ impl From<CliBackend> for BackendKind {
             CliBackend::Raw => BackendKind::Raw,
             CliBackend::Dgram => BackendKind::Dgram,
             CliBackend::Ping => BackendKind::Ping,
+            CliBackend::Tcp => BackendKind::Tcp,
         }
     }
 }
@@ -135,7 +139,15 @@ struct Args {
     #[arg(long = "doctor")]
     doctor: bool,
 
-    /// Probe backend (auto tries raw -> dgram -> ping)
+    /// Use TCP SYN/Connect probing instead of ICMP (also auto-enabled for host:port targets)
+    #[arg(short = 'T', long = "tcp")]
+    tcp: bool,
+
+    /// Target TCP port for TCP probing (implies --tcp; default 80 when --tcp is set)
+    #[arg(short = 'P', long = "port")]
+    port: Option<u16>,
+
+    /// Probe backend (auto tries raw -> dgram -> ping; tcp for TCP probing)
     #[cfg(unix)]
     #[arg(long = "backend", value_enum, default_value_t = CliBackend::Auto)]
     backend: CliBackend,
@@ -230,6 +242,8 @@ fn main() {
             "route" | "routes" => process::exit(net_tools::run_route_cli()),
             "whois" => process::exit(net_tools::run_whois_cli(&raw_args[2..])),
             "ipcalc" | "subnet" => process::exit(net_tools::run_ipcalc_cli(&raw_args[2..])),
+            "tcp" => process::exit(net_tools::run_tcp_cli(&raw_args[2..], false)),
+            "tcp6" => process::exit(net_tools::run_tcp_cli(&raw_args[2..], true)),
             _ => {}
         }
     }
@@ -276,9 +290,23 @@ fn main() {
     if launched_interactively {
         args = prompt_interactive_args();
     }
-    let target = args.target.clone().unwrap_or_default();
+    let raw_target = args.target.clone().unwrap_or_default();
+    let (target_host, parsed_port) = parse_target_host_port(&raw_target);
+    let tcp_port = args
+        .port
+        .or(parsed_port)
+        .or_else(|| if args.tcp { Some(80) } else { None });
+    let target = if let Some(p) = tcp_port {
+        if raw_target.contains(':') && parsed_port.is_some() {
+            raw_target
+        } else {
+            format!("{}:{}", target_host, p)
+        }
+    } else {
+        target_host.clone()
+    };
 
-    let target_ip = match resolve_target(&target, args.ipv4, args.ipv6) {
+    let target_ip = match resolve_target(&target_host, args.ipv4, args.ipv6) {
         Ok(ip) => ip,
         Err(err) => {
             eprintln!("mtr-rs: {}", err);
@@ -290,9 +318,17 @@ fn main() {
     };
 
     #[cfg(unix)]
-    let requested_backend: BackendKind = args.backend.into();
+    let requested_backend: BackendKind = if tcp_port.is_some() {
+        BackendKind::Tcp
+    } else {
+        args.backend.into()
+    };
     #[cfg(windows)]
-    let requested_backend: BackendKind = BackendKind::Auto;
+    let requested_backend: BackendKind = if tcp_port.is_some() {
+        BackendKind::Tcp
+    } else {
+        BackendKind::Auto
+    };
 
     let backend = match detect_backend(target_ip, requested_backend) {
         Ok(b) => b,
@@ -316,13 +352,17 @@ fn main() {
 
     let local_host = get_local_hostname();
     let local_ip = detect_local_ip(target_ip);
+    let initial_backend_label = match tcp_port {
+        Some(p) => format!("tcp:{}", p),
+        None => backend.name().to_string(),
+    };
 
     let state = Arc::new(Mutex::new(MtrState::new(
         local_host,
         local_ip,
         target,
         target_ip,
-        backend.name().to_string(),
+        initial_backend_label,
         max_ttl,
         !args.no_dns,
         args.show_ips,
@@ -346,6 +386,7 @@ fn main() {
         packet_size: args.packet_size.clamp(28, 9000),
         burst_count: args.burst_count.clamp(1, 10),
         backend,
+        tcp_port,
     };
 
     let rec_handle = if let Some(ref rec_path) = args.mtr_record {

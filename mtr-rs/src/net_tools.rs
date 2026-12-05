@@ -1382,3 +1382,216 @@ pub fn run_ipcalc_cli(args: &[String]) -> i32 {
         }
     }
 }
+
+// ============================================================================
+// 5. TCP Port Accessibility Test (`mtr-rs tcp` / `mtr-rs tcp6`)
+// ============================================================================
+
+pub fn run_tcp_cli(args: &[String], force_v6_alias: bool) -> i32 {
+    let cmd_name = if force_v6_alias { "tcp6" } else { "tcp" };
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!(
+            "Usage: mtr-rs {} <HOST[:PORT]> [OPTIONS]\n\n\
+             TCP port accessibility & latency test (default port: 80).\n\
+             Use 'tcp6' alias (or -6) to force IPv6.\n\n\
+             Examples:\n\
+               mtr-rs tcp 103.250.11.168:22020\n\
+               mtr-rs tcp [2607:f8b0::2]:80\n\
+               mtr-rs tcp example.com:443\n\
+               mtr-rs tcp example.com\n\
+               mtr-rs tcp6 google.com:443\n\n\
+             Options:\n\
+               -c <N>    Number of TCP probes (default: 4, 0 = 1 quick check)\n\
+               -t <SEC>  Timeout per probe in seconds (default: 2.0)\n\
+               -i <SEC>  Interval between probes in seconds (default: 0.5)\n\
+               -4        Force IPv4\n\
+               -6        Force IPv6",
+            cmd_name
+        );
+        return 0;
+    }
+
+    let mut target_raw: Option<String> = None;
+    let mut count: usize = 4;
+    let mut timeout_secs: f64 = 2.0;
+    let mut interval_secs: f64 = 0.5;
+    let mut force_v4 = false;
+    let mut force_v6 = force_v6_alias;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-4" => force_v4 = true,
+            "-6" => force_v6 = true,
+            "-c" | "--count" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(n) = v.parse::<usize>() {
+                        count = n.max(1);
+                    }
+                    i += 1;
+                }
+            }
+            "-t" | "--timeout" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(n) = v.parse::<f64>() {
+                        timeout_secs = n.clamp(0.2, 30.0);
+                    }
+                    i += 1;
+                }
+            }
+            "-i" | "--interval" => {
+                if let Some(v) = args.get(i + 1) {
+                    if let Ok(n) = v.parse::<f64>() {
+                        interval_secs = n.clamp(0.05, 60.0);
+                    }
+                    i += 1;
+                }
+            }
+            other if !other.starts_with('-') => {
+                if target_raw.is_none() {
+                    target_raw = Some(other.to_string());
+                }
+            }
+            other => {
+                eprintln!("mtr-rs {}: unknown option '{}'", cmd_name, other);
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    if force_v4 && force_v6 {
+        eprintln!("mtr-rs {}: cannot combine -4 and -6", cmd_name);
+        return 2;
+    }
+
+    let raw = match target_raw {
+        Some(t) => t,
+        None => {
+            eprintln!("mtr-rs {}: missing target (example: mtr-rs {} 1.2.3.4:80)", cmd_name, cmd_name);
+            return 2;
+        }
+    };
+
+    let (host, parsed_port) = crate::probe::parse_target_host_port(&raw);
+    let port = parsed_port.unwrap_or(80);
+
+    // Resolve host respecting IPv4/IPv6 preference
+    let resolved_ip = if let Ok(ip) = host.parse::<IpAddr>() {
+        if force_v4 && !ip.is_ipv4() {
+            eprintln!("mtr-rs {}: target '{}' is IPv6, but IPv4 was forced", cmd_name, host);
+            return 1;
+        }
+        if force_v6 && !ip.is_ipv6() {
+            eprintln!("mtr-rs {}: target '{}' is IPv4, but IPv6 was forced", cmd_name, host);
+            return 1;
+        }
+        ip
+    } else {
+        let addrs: Vec<IpAddr> = match (host.as_str(), port).to_socket_addrs() {
+            Ok(iter) => iter.map(|sa| sa.ip()).collect(),
+            Err(e) => {
+                eprintln!("mtr-rs {}: failed to resolve '{}': {}", cmd_name, host, e);
+                return 1;
+            }
+        };
+        let picked = if force_v4 {
+            addrs.into_iter().find(|ip| ip.is_ipv4())
+        } else if force_v6 {
+            addrs.into_iter().find(|ip| ip.is_ipv6())
+        } else {
+            addrs.into_iter().next()
+        };
+        match picked {
+            Some(ip) => ip,
+            None => {
+                eprintln!(
+                    "mtr-rs {}: no {} address found for '{}'",
+                    cmd_name,
+                    if force_v6 { "IPv6" } else if force_v4 { "IPv4" } else { "IP" },
+                    host
+                );
+                return 1;
+            }
+        }
+    };
+
+    let sa = std::net::SocketAddr::new(resolved_ip, port);
+    let timeout = Duration::from_secs_f64(timeout_secs);
+    let interval = Duration::from_secs_f64(interval_secs);
+
+    let target_disp = match resolved_ip {
+        IpAddr::V6(_) => format!("[{}]:{}", resolved_ip, port),
+        IpAddr::V4(_) => format!("{}:{}", resolved_ip, port),
+    };
+    println!(
+        "TCP probe to {} ({}) — {} probes, timeout {:.1}s",
+        if host == resolved_ip.to_string() {
+            target_disp.clone()
+        } else {
+            format!("{}:{}", host, port)
+        },
+        target_disp,
+        count,
+        timeout_secs
+    );
+
+    let mut open_count: usize = 0;
+    let mut closed_count: usize = 0;
+    let mut timeout_count: usize = 0;
+    let mut rtts: Vec<f64> = Vec::new();
+
+    for seq in 1..=count {
+        let start = Instant::now();
+        match TcpStream::connect_timeout(&sa, timeout) {
+            Ok(stream) => {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                drop(stream);
+                open_count += 1;
+                rtts.push(ms);
+                println!("  seq={:<2}  {:<28}  OPEN      time={:.2} ms", seq, target_disp, ms);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                closed_count += 1;
+                rtts.push(ms);
+                println!("  seq={:<2}  {:<28}  CLOSED    time={:.2} ms (connection refused)", seq, target_disp, ms);
+            }
+            Err(e) => {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                timeout_count += 1;
+                let reason = if e.kind() == std::io::ErrorKind::TimedOut {
+                    "timeout"
+                } else {
+                    "unreachable"
+                };
+                println!("  seq={:<2}  {:<28}  FILTERED  time={:.2} ms ({})", seq, target_disp, ms, reason);
+            }
+        }
+        if seq < count {
+            std::thread::sleep(interval);
+        }
+    }
+
+    let overall = if open_count > 0 {
+        "UP (OPEN)"
+    } else if closed_count > 0 {
+        "HOST UP / PORT CLOSED"
+    } else {
+        "DOWN / FILTERED"
+    };
+
+    println!("\n--- {} TCP statistics ---", target_disp);
+    println!(
+        "Status: {} | sent={}, open={}, closed={}, filtered/timeout={}",
+        overall, count, open_count, closed_count, timeout_count
+    );
+    if !rtts.is_empty() {
+        let min = rtts.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = rtts.iter().copied().fold(0.0f64, f64::max);
+        let avg = rtts.iter().sum::<f64>() / rtts.len() as f64;
+        println!("RTT: min={:.2} ms, avg={:.2} ms, max={:.2} ms", min, avg, max);
+    }
+
+    if open_count > 0 { 0 } else { 1 }
+}

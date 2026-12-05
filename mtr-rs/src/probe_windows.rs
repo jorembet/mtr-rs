@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -13,23 +13,29 @@ pub enum BackendKind {
     Raw,
     Dgram,
     Ping,
+    Tcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveBackend {
     WinIcmp,
+    Tcp,
 }
 
 impl ActiveBackend {
     pub fn name(self) -> &'static str {
         match self {
             ActiveBackend::WinIcmp => "windows-icmp",
+            ActiveBackend::Tcp => "tcp-connect",
         }
     }
 }
 
-pub fn detect_backend(_target_ip: IpAddr, _requested: BackendKind) -> Result<ActiveBackend, String> {
-    Ok(ActiveBackend::WinIcmp)
+pub fn detect_backend(_target_ip: IpAddr, requested: BackendKind) -> Result<ActiveBackend, String> {
+    match requested {
+        BackendKind::Tcp => Ok(ActiveBackend::Tcp),
+        _ => Ok(ActiveBackend::WinIcmp),
+    }
 }
 
 pub struct ProbeConfig {
@@ -41,6 +47,7 @@ pub struct ProbeConfig {
     pub packet_size: usize,
     pub burst_count: u8,
     pub backend: ActiveBackend,
+    pub tcp_port: Option<u16>,
 }
 
 pub fn run_probe_loop(
@@ -84,6 +91,26 @@ pub fn run_probe_loop(
                         &state,
                         &stop_flag,
                     );
+                }
+                ActiveBackend::Tcp => {
+                    let port = config.tcp_port.unwrap_or(80);
+                    run_win_icmp_cycle(
+                        config.target_ip,
+                        effective_max_ttl,
+                        config.timeout,
+                        pkt_size,
+                        &state,
+                        &stop_flag,
+                    );
+                    let sa = SocketAddr::new(config.target_ip, port);
+                    let status = match TcpStream::connect_timeout(&sa, config.timeout) {
+                        Ok(_) => "OPEN",
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => "CLOSED",
+                        Err(_) => "FILTERED",
+                    };
+                    if let Ok(mut st) = state.lock() {
+                        st.backend_name = format!("tcp:{} [{}]", port, status);
+                    }
                 }
             }
         }

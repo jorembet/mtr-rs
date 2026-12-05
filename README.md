@@ -172,6 +172,18 @@ File release yang tersedia di direktori root repositori:
 ./mtr-rs-linux-x86_64 nmap -sV -p 22,80,443,8080 example.com
 ./mtr-rs-linux-x86_64 nmap -F --open 192.168.1.1
 ./mtr-rs-linux-x86_64 nmap -sn 192.168.1.0/24
+
+# 10. TCP Port Accessibility Test (`tcp` / `tcp6`, default port 80 jika port tidak ditulis)
+./mtr-rs-linux-x86_64 tcp 103.250.11.168:22020
+./mtr-rs-linux-x86_64 tcp [2607:f8b0::2]:80
+./mtr-rs-linux-x86_64 tcp example.com:443
+./mtr-rs-linux-x86_64 tcp example.com
+./mtr-rs-linux-x86_64 tcp6 google.com:443
+
+# 11. TCP Traceroute / TCP MTR (tanpa root, otomatis aktif untuk format host:port atau -T -P)
+./mtr-rs-linux-x86_64 103.250.11.168:22020
+./mtr-rs-linux-x86_64 -T -P 22020 103.250.11.168
+./mtr-rs-linux-x86_64 -r -c 5 103.250.11.168:22020
 ```
 
 ### Opsi Baris Perintah (Flags)
@@ -189,7 +201,9 @@ File release yang tersedia di direktori root repositori:
 | `-i <SEC>` | `--interval <SEC>` | `1.0` | Jeda antar siklus probe dalam detik (`0.1` – `60.0`) |
 | `-m <TTL>` | `--max-ttl <TTL>` | `30` | Batas maksimum TTL / hop (`1` – `64`) |
 | `-t <SEC>` | `--timeout <SEC>` | `1.0` | Timeout per paket probe dalam detik (`0.2` – `10.0`) |
-| — | `--backend <MODE>` | `auto` | *(Unix only)* Pilih backend: `auto`, `raw`, `dgram`, atau `ping` |
+| `-T` | `--tcp` | `false` | Gunakan mode TCP probing alih-alih ICMP (otomatis aktif jika target berformat `host:port`) |
+| `-P <PORT>` | `--port <PORT>` | `80` *(saat `-T`)* | Nomor port tujuan untuk TCP MTR (mengimplikasikan `--tcp`) |
+| — | `--backend <MODE>` | `auto` | *(Unix only)* Pilih backend: `auto`, `raw`, `dgram`, `ping`, atau `tcp` |
 | `-h` | `--help` | — | Tampilkan pesan bantuan |
 | `-V` | `--version` | — | Tampilkan versi `mtr-rs` |
 

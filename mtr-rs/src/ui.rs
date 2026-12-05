@@ -267,9 +267,14 @@ fn draw_frame(
     stdout.queue(MoveTo(0, 1))?;
     let ts = Local::now().format("%Y-%m-%dT%H:%M:%S%z").to_string();
     let paused_tag = if st.paused { " [PAUSED]" } else { "" };
+    let backend_tag = if st.backend_name.starts_with("tcp") {
+        format!(" [{}]", st.backend_name)
+    } else {
+        String::new()
+    };
     let left_info = format!(
-        "{} ({}) -> {}{}",
-        st.local_host, st.local_ip, st.target_host, paused_tag
+        "{} ({}) -> {}{}{}",
+        st.local_host, st.local_ip, st.target_host, backend_tag, paused_tag
     );
     let right_len = ts.len();
     if width > right_len + 2 {

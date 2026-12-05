@@ -16,6 +16,7 @@ pub enum BackendKind {
     Raw,
     Dgram,
     Ping,
+    Tcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub enum ActiveBackend {
     Raw,
     Dgram,
     Ping,
+    Tcp,
 }
 
 impl ActiveBackend {
@@ -31,12 +33,20 @@ impl ActiveBackend {
             ActiveBackend::Raw => "raw-icmp",
             ActiveBackend::Dgram => "dgram-icmp",
             ActiveBackend::Ping => "ping-fallback",
+            ActiveBackend::Tcp => "tcp-syn",
         }
     }
 }
 
 pub fn detect_backend(target_ip: IpAddr, requested: BackendKind) -> Result<ActiveBackend, String> {
     match requested {
+        BackendKind::Tcp => {
+            if can_open_tcp(target_ip) {
+                Ok(ActiveBackend::Tcp)
+            } else {
+                Err("Cannot open TCP socket for TCP probing on this system".to_string())
+            }
+        }
         BackendKind::Raw => {
             if can_open_raw(target_ip) {
                 Ok(ActiveBackend::Raw)
@@ -114,6 +124,20 @@ fn can_open_dgram(target_ip: IpAddr) -> bool {
     rc == 0
 }
 
+fn can_open_tcp(target_ip: IpAddr) -> bool {
+    let domain = match target_ip {
+        IpAddr::V4(_) => libc::AF_INET,
+        IpAddr::V6(_) => libc::AF_INET6,
+    };
+    let fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, libc::IPPROTO_TCP) };
+    if fd >= 0 {
+        unsafe { libc::close(fd) };
+        true
+    } else {
+        false
+    }
+}
+
 fn can_run_ping() -> bool {
     Command::new("ping")
         .arg("-V")
@@ -131,6 +155,7 @@ pub struct ProbeConfig {
     pub packet_size: usize,
     pub burst_count: u8,
     pub backend: ActiveBackend,
+    pub tcp_port: Option<u16>,
 }
 
 pub fn run_probe_loop(
@@ -195,6 +220,17 @@ pub fn run_probe_loop(
                         effective_max_ttl,
                         config.timeout,
                         pkt_size,
+                        &state,
+                        &stop_flag,
+                    );
+                }
+                ActiveBackend::Tcp => {
+                    let port = config.tcp_port.unwrap_or(80);
+                    run_tcp_cycle(
+                        config.target_ip,
+                        port,
+                        effective_max_ttl,
+                        config.timeout,
                         &state,
                         &stop_flag,
                     );
@@ -927,4 +963,256 @@ fn extract_time_ms(line: &str) -> Option<f64> {
     let rest = &line[idx + 5..];
     let num_str = rest.split_whitespace().next()?;
     num_str.parse::<f64>().ok()
+}
+
+// ============================================================================
+// Backend 4: Unprivileged TCP Traceroute (SOCK_STREAM + IP_RECVERR)
+// ============================================================================
+
+struct TcpPending {
+    fd: OwnedFd,
+    ttl: u8,
+    sent_at: Instant,
+    done: bool,
+}
+
+fn connect_nonblock(fd: RawFd, target: IpAddr, port: u16) -> io::Result<()> {
+    let rc = unsafe {
+        match target {
+            IpAddr::V4(v4) => {
+                let mut sa: libc::sockaddr_in = std::mem::zeroed();
+                sa.sin_family = libc::AF_INET as libc::sa_family_t;
+                sa.sin_port = port.to_be();
+                sa.sin_addr.s_addr = u32::from_ne_bytes(v4.octets());
+                libc::connect(
+                    fd,
+                    &sa as *const libc::sockaddr_in as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                )
+            }
+            IpAddr::V6(v6) => {
+                let mut sa: libc::sockaddr_in6 = std::mem::zeroed();
+                sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                sa.sin6_port = port.to_be();
+                sa.sin6_addr.s6_addr = v6.octets();
+                libc::connect(
+                    fd,
+                    &sa as *const libc::sockaddr_in6 as *const libc::sockaddr,
+                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                )
+            }
+        }
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn get_so_error(fd: RawFd) -> libc::c_int {
+    let mut err: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            &mut err as *mut libc::c_int as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 {
+        err
+    } else {
+        libc::EIO
+    }
+}
+
+fn update_tcp_backend_status(state: &Arc<Mutex<MtrState>>, port: u16, status: &str) {
+    if let Ok(mut st) = state.lock() {
+        st.backend_name = format!("tcp:{} [{}]", port, status);
+    }
+}
+
+fn run_tcp_cycle(
+    target_ip: IpAddr,
+    port: u16,
+    max_ttl: u8,
+    timeout: Duration,
+    state: &Arc<Mutex<MtrState>>,
+    stop_flag: &Arc<AtomicBool>,
+) {
+    let is_v6 = target_ip.is_ipv6();
+    let (domain, err_level, err_opt) = if is_v6 {
+        (libc::AF_INET6, libc::SOL_IPV6, libc::IPV6_RECVERR)
+    } else {
+        (libc::AF_INET, libc::SOL_IP, libc::IP_RECVERR)
+    };
+
+    let mut probes: Vec<TcpPending> = Vec::with_capacity(max_ttl as usize);
+    let mut observed_port_status: Option<&'static str> = None;
+
+    for ttl in 1..=max_ttl {
+        if stop_flag.load(Ordering::Relaxed) {
+            return;
+        }
+        let fd = unsafe { libc::socket(domain, libc::SOCK_STREAM, libc::IPPROTO_TCP) };
+        if fd < 0 {
+            continue;
+        }
+        let owned = OwnedFd(fd);
+        let one: libc::c_int = 1;
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL, 0);
+            if flags >= 0 {
+                libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+            }
+            libc::setsockopt(
+                fd,
+                err_level,
+                err_opt,
+                &one as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+        if set_ttl(fd, is_v6, ttl).is_err() {
+            continue;
+        }
+
+        let sent_at = Instant::now();
+        match connect_nonblock(fd, target_ip, port) {
+            Ok(()) => {
+                let rtt_ms = sent_at.elapsed().as_secs_f64() * 1000.0;
+                record_hop_reply(state, ttl, target_ip, rtt_ms, true);
+                observed_port_status = Some("OPEN");
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) => {
+                probes.push(TcpPending {
+                    fd: owned,
+                    ttl,
+                    sent_at,
+                    done: false,
+                });
+            }
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => {
+                let rtt_ms = sent_at.elapsed().as_secs_f64() * 1000.0;
+                record_hop_reply(state, ttl, target_ip, rtt_ms, true);
+                observed_port_status = Some("CLOSED");
+            }
+            Err(_) => {
+                record_hop_timeout(state, ttl);
+            }
+        }
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut remaining = probes.len();
+
+    while remaining > 0 && !stop_flag.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let rem_ms = (deadline - now).as_millis().min(100) as libc::c_int;
+
+        let mut pfds: Vec<libc::pollfd> = Vec::with_capacity(remaining);
+        let mut idx_map: Vec<usize> = Vec::with_capacity(remaining);
+        for (i, p) in probes.iter().enumerate() {
+            if !p.done {
+                pfds.push(libc::pollfd {
+                    fd: p.fd.0,
+                    events: libc::POLLOUT | libc::POLLERR,
+                    revents: 0,
+                });
+                idx_map.push(i);
+            }
+        }
+        if pfds.is_empty() {
+            break;
+        }
+
+        let prc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, rem_ms) };
+        if prc <= 0 {
+            continue;
+        }
+
+        let recv_at = Instant::now();
+        for (pi, pfd) in pfds.iter().enumerate() {
+            if pfd.revents == 0 {
+                continue;
+            }
+            let probe = &mut probes[idx_map[pi]];
+            let rtt_ms = recv_at.duration_since(probe.sent_at).as_secs_f64() * 1000.0;
+
+            if (pfd.revents & libc::POLLERR) != 0 {
+                if let Some((addr, reached)) = read_errqueue_offender(probe.fd.0, target_ip) {
+                    record_hop_reply(state, probe.ttl, addr, rtt_ms, reached);
+                    probe.done = true;
+                    remaining -= 1;
+                    continue;
+                }
+                let so_err = get_so_error(probe.fd.0);
+                if so_err == libc::ECONNREFUSED {
+                    record_hop_reply(state, probe.ttl, target_ip, rtt_ms, true);
+                    observed_port_status = Some("CLOSED");
+                    probe.done = true;
+                    remaining -= 1;
+                    continue;
+                } else if so_err == 0 {
+                    record_hop_reply(state, probe.ttl, target_ip, rtt_ms, true);
+                    observed_port_status = Some("OPEN");
+                    probe.done = true;
+                    remaining -= 1;
+                    continue;
+                } else {
+                    probe.done = true;
+                    remaining -= 1;
+                    record_hop_timeout(state, probe.ttl);
+                    continue;
+                }
+            }
+
+            if (pfd.revents & libc::POLLOUT) != 0 {
+                let so_err = get_so_error(probe.fd.0);
+                if so_err == 0 {
+                    record_hop_reply(state, probe.ttl, target_ip, rtt_ms, true);
+                    observed_port_status = Some("OPEN");
+                    probe.done = true;
+                    remaining -= 1;
+                } else if so_err == libc::ECONNREFUSED {
+                    record_hop_reply(state, probe.ttl, target_ip, rtt_ms, true);
+                    observed_port_status = Some("CLOSED");
+                    probe.done = true;
+                    remaining -= 1;
+                } else if let Some((addr, reached)) = read_errqueue_offender(probe.fd.0, target_ip) {
+                    record_hop_reply(state, probe.ttl, addr, rtt_ms, reached);
+                    probe.done = true;
+                    remaining -= 1;
+                } else {
+                    probe.done = true;
+                    remaining -= 1;
+                    record_hop_timeout(state, probe.ttl);
+                }
+            }
+        }
+    }
+
+    if let Some(status) = observed_port_status {
+        update_tcp_backend_status(state, port, status);
+    } else {
+        update_tcp_backend_status(state, port, "FILTERED");
+    }
+
+    let target_ttl = state.lock().ok().and_then(|s| s.target_ttl);
+    for p in &probes {
+        if !p.done {
+            if let Some(tt) = target_ttl {
+                if p.ttl > tt {
+                    continue;
+                }
+            }
+            record_hop_timeout(state, p.ttl);
+        }
+    }
 }

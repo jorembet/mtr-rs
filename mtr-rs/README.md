@@ -50,6 +50,16 @@ mtr-rs -6 fb.com
 
 # Report mode non-interaktif (5 siklus)
 mtr-rs -r -w -z -b -c 5 fb.com
+
+# TCP port accessibility test (default port 80; tcp6 untuk paksa IPv6)
+mtr-rs tcp 103.250.11.168:22020
+mtr-rs tcp [2607:f8b0::2]:80
+mtr-rs tcp example.com:443
+mtr-rs tcp6 google.com:443
+
+# TCP MTR / TCP traceroute (tanpa root)
+mtr-rs 103.250.11.168:22020
+mtr-rs -T -P 22020 103.250.11.168
 ```
 
 ## Shortcut Keyboard (Mode TUI)

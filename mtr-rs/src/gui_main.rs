@@ -26,7 +26,9 @@ use chrono::Local;
 use eframe::egui::{self, Color32, FontId, RichText, Stroke, Vec2};
 
 use crate::asn::AsnCache;
-use crate::probe::{detect_backend, run_probe_loop, BackendKind, ProbeConfig};
+use crate::probe::{
+    detect_backend, parse_target_host_port, run_probe_loop, BackendKind, ProbeConfig,
+};
 use crate::stats::{detect_local_ip, get_local_hostname, DnsCache, MtrState};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -740,6 +742,7 @@ struct MtrGuiApp {
     notice: Option<(String, bool)>,
     last_window_title: String,
     doctor_report: Option<String>,
+    show_help: bool,
     rec_stop: Option<Arc<AtomicBool>>,
     rec_path: Option<String>,
 }
@@ -808,6 +811,7 @@ impl MtrGuiApp {
             notice: None,
             last_window_title: String::new(),
             doctor_report: None,
+            show_help: false,
             rec_stop: None,
             rec_path: None,
         };
@@ -889,7 +893,8 @@ impl MtrGuiApp {
         let burst_count = self.burst_count.clamp(1, 10);
 
         thread::spawn(move || {
-            let target_ip = match resolve_target(&target, ip_version) {
+            let (target_host, tcp_port) = parse_target_host_port(&target);
+            let target_ip = match resolve_target(&target_host, ip_version) {
                 Ok(ip) => ip,
                 Err(err) => {
                     if !stop_flag.load(Ordering::Relaxed) {
@@ -905,7 +910,12 @@ impl MtrGuiApp {
                 return;
             }
 
-            let backend = match detect_backend(target_ip, BackendKind::Auto) {
+            let requested_backend = if tcp_port.is_some() {
+                BackendKind::Tcp
+            } else {
+                BackendKind::Auto
+            };
+            let backend = match detect_backend(target_ip, requested_backend) {
                 Ok(b) => b,
                 Err(err) => {
                     if let Ok(mut p) = phase_bg.lock() {
@@ -917,13 +927,17 @@ impl MtrGuiApp {
 
             let local_host = get_local_hostname();
             let local_ip = detect_local_ip(target_ip);
+            let initial_backend_label = match tcp_port {
+                Some(p) => format!("tcp:{}", p),
+                None => backend.name().to_string(),
+            };
 
             let state = Arc::new(Mutex::new(MtrState::new(
                 local_host,
                 local_ip,
                 target,
                 target_ip,
-                backend.name().to_string(),
+                initial_backend_label,
                 max_ttl,
                 resolve_dns,
                 show_ips,
@@ -943,6 +957,7 @@ impl MtrGuiApp {
                 packet_size,
                 burst_count,
                 backend,
+                tcp_port,
             };
 
             run_probe_loop(probe_cfg, Arc::clone(&state), Arc::clone(&stop_flag));
@@ -1300,6 +1315,14 @@ impl eframe::App for MtrGuiApp {
                             let t = self.target_input.trim().to_string();
                             let opt = if t.is_empty() { None } else { Some(t.as_str()) };
                             self.doctor_report = Some(report_doctor::run_doctor_report(opt));
+                        }
+                        ui.add_space(2.0);
+                        if ui
+                            .button("❓ Help")
+                            .on_hover_text("Panduan format query & cara penggunaan mtr-rs (GUI & CLI)")
+                            .clicked()
+                        {
+                            self.show_help = !self.show_help;
                         }
                         ui.add_space(2.0);
                         if ui
@@ -2114,6 +2137,261 @@ impl eframe::App for MtrGuiApp {
         }
         if close_doctor {
             self.doctor_report = None;
+        }
+
+        // Help / Query Format Guide modal window
+        if self.show_help {
+            let mut open = true;
+            let mut close_help = false;
+            let mut try_target: Option<String> = None;
+            let mut copy_text_req: Option<String> = None;
+            let dark = self.dark_mode;
+            let card_bg = if dark {
+                Color32::from_rgb(26, 31, 41)
+            } else {
+                Color32::from_rgb(245, 247, 250)
+            };
+            let card_stroke = if dark {
+                Color32::from_rgb(52, 60, 76)
+            } else {
+                Color32::from_rgb(214, 220, 230)
+            };
+            let label_accent = if dark {
+                Color32::from_rgb(96, 165, 250)
+            } else {
+                Color32::from_rgb(37, 99, 235)
+            };
+            let code_color = if dark {
+                Color32::from_rgb(167, 243, 208)
+            } else {
+                Color32::from_rgb(6, 95, 70)
+            };
+            let muted_color = if dark {
+                Color32::from_rgb(156, 163, 175)
+            } else {
+                Color32::from_rgb(100, 116, 139)
+            };
+
+            struct HelpEntry<'a> {
+                query: &'a str,
+                where_hint: &'a str,
+                examples: &'a [&'a str],
+                description: &'a str,
+                try_mtr: Option<&'a str>,
+            }
+
+            let entries: &[HelpEntry] = &[
+                HelpEntry {
+                    query: "mtr IP | HOST",
+                    where_hint: "GUI: tab MTR Traceroute  |  CLI: mtr-rs <TARGET>",
+                    examples: &[
+                        "1.1.1.1",
+                        "example.com",
+                        "mtr-rs -4 1.1.1.1",
+                        "mtr-rs -6 google.com",
+                        "mtr-rs -r -w -z -b -c 5 fb.com",
+                    ],
+                    description: "Full MTR traceroute & monitoring latency/loss/jitter per hop (IPv4 & IPv6). Di GUI ketik IP/domain di kolom Target, pilih IP Auto/IPv4/IPv6, lalu klik Start.",
+                    try_mtr: Some("1.1.1.1"),
+                },
+                HelpEntry {
+                    query: "tcp MTR: IP:PORT",
+                    where_hint: "GUI: kolom Target MTR  |  CLI: mtr-rs <IP:PORT> atau -T -P <PORT>",
+                    examples: &[
+                        "103.250.11.168:22020",
+                        "[2607:f8b0::2]:80",
+                        "example.com:443",
+                        "mtr-rs -T -P 22020 103.250.11.168",
+                    ],
+                    description: "TCP traceroute tanpa root + deteksi status port tujuan (OPEN / CLOSED / FILTERED) langsung di header (backend: tcp:<PORT> [OPEN]). Format IP:PORT otomatis mengaktifkan mode TCP.",
+                    try_mtr: Some("1.1.1.1:443"),
+                },
+                HelpEntry {
+                    query: "tcp IP:PORT  |  tcp6 HOST:PORT",
+                    where_hint: "CLI: mtr-rs tcp <TARGET>  /  mtr-rs tcp6 <TARGET>",
+                    examples: &[
+                        "mtr-rs tcp 103.250.11.168:22020",
+                        "mtr-rs tcp [2607:f8b0::2]:80",
+                        "mtr-rs tcp example.com:443",
+                        "mtr-rs tcp example.com",
+                        "mtr-rs tcp6 google.com:443",
+                    ],
+                    description: "TCP port accessibility & latency test. Pastikan ada service yang LISTENING di port tujuan. Jika PORT dikosongkan, default port 80 digunakan. Gunakan alias tcp6 (atau -6) untuk paksa IPv6.",
+                    try_mtr: None,
+                },
+                HelpEntry {
+                    query: "nmap TARGET  (Port & Service Scan)",
+                    where_hint: "GUI: tab Port Scan (nmap)  |  CLI: mtr-rs nmap <OPTIONS> <TARGET>",
+                    examples: &[
+                        "mtr-rs nmap -p 22020 103.250.11.168",
+                        "mtr-rs nmap -sV -p 22,80,443 example.com",
+                        "mtr-rs nmap -F --open 192.168.1.1",
+                        "mtr-rs nmap -sn 192.168.1.0/24",
+                    ],
+                    description: "Pemindaian port TCP Connect, deteksi service/banner (-sV), dan host discovery (-sn) tanpa root. Mendukung single IP, CIDR (/20-/32), dan rentang IP.",
+                    try_mtr: None,
+                },
+                HelpEntry {
+                    query: "dig [@NAMESERVER] HOST [TYPE]",
+                    where_hint: "GUI: tab DNS Lookup (dig)  |  CLI: mtr-rs dig ...",
+                    examples: &[
+                        "mtr-rs dig @8.8.8.8 example.com A",
+                        "mtr-rs dig @1.0.0.1 -x 1.1.1.1",
+                        "mtr-rs dig example.com AAAA",
+                        "mtr-rs dig example.com",
+                        "mtr-rs dig github.com +trace",
+                    ],
+                    description: "DNS record lookup (RFC 1035 / EDNS0). Supported TYPEs: A, AAAA, CNAME, TXT, MX, NS, PTR, CAA, SOA, SRV, DNSKEY, HTTPS, ANY. Default TYPE = A, mendukung +tcp, +dnssec, +trace, +short.",
+                    try_mtr: None,
+                },
+                HelpEntry {
+                    query: "ssl | whois | route | ipcalc",
+                    where_hint: "GUI: tab Tools  |  CLI: mtr-rs <subcommand> ...",
+                    examples: &[
+                        "mtr-rs ssl example.com:443",
+                        "mtr-rs whois 103.250.11.168",
+                        "mtr-rs route",
+                        "mtr-rs ipcalc 192.168.1.0/24 /29",
+                    ],
+                    description: "Utilitas jaringan bawaan: cek sertifikat SSL/TLS, WHOIS domain/IP/ASN, tabel routing lokal per interface, dan kalkulator subnet/CIDR.",
+                    try_mtr: None,
+                },
+            ];
+
+            egui::Window::new("❓ Help — Panduan Format Query & Penggunaan mtr-rs")
+                .open(&mut open)
+                .default_width(720.0)
+                .default_height(520.0)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Query format:")
+                                .strong()
+                                .color(label_accent),
+                        );
+                        ui.label(
+                            RichText::new("<COMMAND> <SUBJECT>  (atau langsung ketik IP / HOST / IP:PORT di kolom Target GUI)")
+                                .monospace()
+                                .size(12.0),
+                        );
+                    });
+                    ui.add_space(6.0);
+
+                    egui::ScrollArea::vertical()
+                        .max_height(430.0)
+                        .show(ui, |ui| {
+                            for entry in entries {
+                                egui::Frame::none()
+                                    .fill(card_bg)
+                                    .stroke(Stroke::new(1.0_f32, card_stroke))
+                                    .rounding(egui::Rounding::same(6.0))
+                                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("QUERY:")
+                                                    .strong()
+                                                    .small()
+                                                    .color(label_accent),
+                                            );
+                                            ui.label(
+                                                RichText::new(entry.query)
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(13.0),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if let Some(sample) = entry.try_mtr {
+                                                        if ui
+                                                            .small_button("▶ Coba di MTR")
+                                                            .on_hover_text(format!(
+                                                                "Isi Target '{}' & jalankan MTR",
+                                                                sample
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            try_target = Some(sample.to_string());
+                                                        }
+                                                    }
+                                                    if ui
+                                                        .small_button("📋 Copy")
+                                                        .on_hover_text("Salin contoh pertama")
+                                                        .clicked()
+                                                    {
+                                                        if let Some(first) = entry.examples.first()
+                                                        {
+                                                            copy_text_req =
+                                                                Some((*first).to_string());
+                                                        }
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        ui.label(
+                                            RichText::new(entry.where_hint)
+                                                .small()
+                                                .color(muted_color),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("EXAMPLES:")
+                                                .strong()
+                                                .small()
+                                                .color(label_accent),
+                                        );
+                                        for ex in entry.examples {
+                                            ui.label(
+                                                RichText::new(format!("  {}", ex))
+                                                    .monospace()
+                                                    .size(12.0)
+                                                    .color(code_color),
+                                            );
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("DESCRIPTION:")
+                                                .strong()
+                                                .small()
+                                                .color(label_accent),
+                                        );
+                                        ui.label(RichText::new(entry.description).size(12.0));
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Tip: Ctrl+/Ctrl-/Ctrl+0 untuk zoom font • Klik '🩺 Doctor' untuk cek koneksi & backend.")
+                                .small()
+                                .color(muted_color),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Tutup").clicked() {
+                                close_help = true;
+                            }
+                        });
+                    });
+                });
+
+            if let Some(t) = copy_text_req {
+                ctx.copy_text(t.clone());
+                self.notice = Some((format!("Disalin ke clipboard: {}", t), false));
+            }
+            if let Some(t) = try_target {
+                self.active_tab = AppTab::Mtr;
+                self.target_input = t;
+                self.start_probe();
+                close_help = true;
+            }
+            if !open || close_help {
+                self.show_help = false;
+            }
         }
 
         // Bottom status bar
