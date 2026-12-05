@@ -128,6 +128,8 @@ pub struct ProbeConfig {
     pub timeout: Duration,
     pub interval: Duration,
     pub max_cycles: Option<u64>,
+    pub packet_size: usize,
+    pub burst_count: u8,
     pub backend: ActiveBackend,
 }
 
@@ -157,36 +159,46 @@ pub fn run_probe_loop(
         }
 
         let cycle_start = Instant::now();
+        let pkt_size = config.packet_size.clamp(28, 9000);
+        let bursts = config.burst_count.clamp(1, 10);
 
-        match config.backend {
-            ActiveBackend::Raw => {
-                run_raw_cycle(
-                    config.target_ip,
-                    effective_max_ttl,
-                    config.timeout,
-                    &mut seq_counter,
-                    &state,
-                    &stop_flag,
-                );
+        for _b in 0..bursts {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
             }
-            ActiveBackend::Dgram => {
-                run_dgram_cycle(
-                    config.target_ip,
-                    effective_max_ttl,
-                    config.timeout,
-                    &mut seq_counter,
-                    &state,
-                    &stop_flag,
-                );
-            }
-            ActiveBackend::Ping => {
-                run_ping_cycle(
-                    config.target_ip,
-                    effective_max_ttl,
-                    config.timeout,
-                    &state,
-                    &stop_flag,
-                );
+            match config.backend {
+                ActiveBackend::Raw => {
+                    run_raw_cycle(
+                        config.target_ip,
+                        effective_max_ttl,
+                        config.timeout,
+                        pkt_size,
+                        &mut seq_counter,
+                        &state,
+                        &stop_flag,
+                    );
+                }
+                ActiveBackend::Dgram => {
+                    run_dgram_cycle(
+                        config.target_ip,
+                        effective_max_ttl,
+                        config.timeout,
+                        pkt_size,
+                        &mut seq_counter,
+                        &state,
+                        &stop_flag,
+                    );
+                }
+                ActiveBackend::Ping => {
+                    run_ping_cycle(
+                        config.target_ip,
+                        effective_max_ttl,
+                        config.timeout,
+                        pkt_size,
+                        &state,
+                        &stop_flag,
+                    );
+                }
             }
         }
 
@@ -247,8 +259,9 @@ fn record_hop_timeout(state: &Arc<Mutex<MtrState>>, ttl: u8) {
 // ICMP Packet Helpers
 // ============================================================================
 
-fn build_icmp_echo(is_v6: bool, ident: u16, seq: u16) -> [u8; 64] {
-    let mut pkt = [0u8; 64];
+fn build_icmp_echo(is_v6: bool, ident: u16, seq: u16, packet_size: usize) -> Vec<u8> {
+    let icmp_len = packet_size.saturating_sub(20).clamp(16, 8980);
+    let mut pkt = vec![0u8; icmp_len];
     pkt[0] = if is_v6 { 128 } else { 8 }; // ICMPv6 Echo Request (128) or ICMPv4 Echo Request (8)
     pkt[1] = 0; // code
     pkt[2] = 0; // checksum hi
@@ -380,6 +393,7 @@ fn run_raw_cycle(
     target_ip: IpAddr,
     max_ttl: u8,
     timeout: Duration,
+    packet_size: usize,
     seq_counter: &mut u16,
     state: &Arc<Mutex<MtrState>>,
     stop_flag: &Arc<AtomicBool>,
@@ -419,7 +433,7 @@ fn run_raw_cycle(
         if *seq_counter == 0 {
             *seq_counter = 1;
         }
-        let pkt = build_icmp_echo(is_v6, ident, seq);
+        let pkt = build_icmp_echo(is_v6, ident, seq, packet_size);
         let sent_at = Instant::now();
         if send_to_ip(fd, target_ip, &pkt).is_ok() {
             pending.insert(seq, PendingProbe { ttl, sent_at });
@@ -590,6 +604,7 @@ fn run_dgram_cycle(
     target_ip: IpAddr,
     max_ttl: u8,
     timeout: Duration,
+    packet_size: usize,
     seq_counter: &mut u16,
     state: &Arc<Mutex<MtrState>>,
     stop_flag: &Arc<AtomicBool>,
@@ -644,7 +659,7 @@ fn run_dgram_cycle(
         if *seq_counter == 0 {
             *seq_counter = 1;
         }
-        let pkt = build_icmp_echo(is_v6, 0, seq);
+        let pkt = build_icmp_echo(is_v6, 0, seq, packet_size);
         let sent_at = Instant::now();
         if send_to_ip(fd, target_ip, &pkt).is_ok() {
             probes.push(DgramPending {
@@ -807,10 +822,12 @@ fn run_ping_cycle(
     target_ip: IpAddr,
     max_ttl: u8,
     timeout: Duration,
+    packet_size: usize,
     state: &Arc<Mutex<MtrState>>,
     stop_flag: &Arc<AtomicBool>,
 ) {
     let timeout_secs = timeout.as_secs().max(1);
+    let payload_len = packet_size.saturating_sub(28).clamp(8, 8972);
     let mut handles = Vec::with_capacity(max_ttl as usize);
 
     for ttl in 1..=max_ttl {
@@ -828,6 +845,8 @@ fn run_ping_cycle(
                 "-n",
                 "-c",
                 "1",
+                "-s",
+                &payload_len.to_string(),
                 "-t",
                 &ttl.to_string(),
                 "-W",

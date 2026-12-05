@@ -1,5 +1,13 @@
 mod asn;
+#[allow(dead_code)]
+mod dig;
+#[allow(dead_code)]
+mod net_tools;
+#[allow(dead_code)]
+mod nmap;
 mod probe;
+#[allow(dead_code)]
+mod report_doctor;
 mod stats;
 mod ui;
 
@@ -95,6 +103,38 @@ struct Args {
     #[arg(short = 't', long = "timeout", default_value_t = 1.0)]
     timeout: f64,
 
+    /// Packet size in bytes for MTU/Jumbo testing (28..=9000, default: 64)
+    #[arg(short = 's', long = "psize", default_value_t = 64)]
+    packet_size: usize,
+
+    /// Number of rapid burst probes per cycle (1..=10, default: 1)
+    #[arg(long = "burst", default_value_t = 1)]
+    burst_count: u8,
+
+    /// Output report as JSON (implies --report)
+    #[arg(long = "json")]
+    json: bool,
+
+    /// Report output format: text, json, html, csv (implies --report if set)
+    #[arg(long = "report-format")]
+    report_format: Option<String>,
+
+    /// Save report output to file (auto-detects .json/.html/.csv/.txt)
+    #[arg(short = 'o', long = "output")]
+    output: Option<String>,
+
+    /// Record live probe session to a JSONL file for later offline replay
+    #[arg(long = "mtr-record")]
+    mtr_record: Option<String>,
+
+    /// Replay a recorded MTR JSONL session offline (no packets sent)
+    #[arg(long = "mtr-replay")]
+    mtr_replay: Option<String>,
+
+    /// Run non-invasive environment self-check (DNS, source IP, route, backend) without probing
+    #[arg(long = "doctor")]
+    doctor: bool,
+
     /// Probe backend (auto tries raw -> dgram -> ping)
     #[cfg(unix)]
     #[arg(long = "backend", value_enum, default_value_t = CliBackend::Auto)]
@@ -181,7 +221,57 @@ fn wait_for_enter() {
 }
 
 fn main() {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(sub) = raw_args.get(1).map(|s| s.to_ascii_lowercase()) {
+        match sub.as_str() {
+            "dig" => process::exit(dig::run_dig_cli(&raw_args[2..])),
+            "nmap" => process::exit(nmap::run_nmap_cli(&raw_args[2..])),
+            "ssl" | "tls" => process::exit(net_tools::run_ssl_cli(&raw_args[2..])),
+            "route" | "routes" => process::exit(net_tools::run_route_cli()),
+            "whois" => process::exit(net_tools::run_whois_cli(&raw_args[2..])),
+            "ipcalc" | "subnet" => process::exit(net_tools::run_ipcalc_cli(&raw_args[2..])),
+            _ => {}
+        }
+    }
+
     let mut args = Args::parse();
+
+    if args.doctor {
+        print!("{}", report_doctor::run_doctor_report(args.target.as_deref()));
+        return;
+    }
+
+    // Offline Replay Mode (--mtr-replay <file>)
+    if let Some(ref replay_path) = args.mtr_replay {
+        let replayed = match report_doctor::load_replay_state(
+            std::path::Path::new(replay_path),
+            !args.no_dns,
+            args.show_ips,
+            args.aslookup,
+        ) {
+            Ok(st) => st,
+            Err(e) => {
+                eprintln!("mtr-rs replay: {}", e);
+                process::exit(1);
+            }
+        };
+        let state = Arc::new(Mutex::new(replayed));
+        let dns = DnsCache::new();
+        let asn = AsnCache::new();
+        let stop_flag = Arc::new(AtomicBool::new(true));
+        let report_mode = args.report || args.report_wide || args.json || args.report_format.is_some() || args.output.is_some();
+
+        if report_mode {
+            if let Ok(st) = state.lock() {
+                emit_formatted_report(&args, &st, &dns, &asn);
+            }
+        } else if let Err(err) = ui::run_tui(Arc::clone(&state), dns, asn, stop_flag) {
+            eprintln!("mtr-rs replay TUI error: {}", err);
+            process::exit(1);
+        }
+        return;
+    }
+
     let launched_interactively = args.target.is_none();
     if launched_interactively {
         args = prompt_interactive_args();
@@ -218,7 +308,11 @@ fn main() {
     let max_ttl = args.max_ttl.clamp(1, 64);
     let interval = Duration::from_secs_f64(args.interval.clamp(0.1, 60.0));
     let timeout = Duration::from_secs_f64(args.timeout.clamp(0.2, 10.0));
-    let report_mode = args.report || args.report_wide;
+    let report_mode = args.report
+        || args.report_wide
+        || args.json
+        || args.report_format.is_some()
+        || args.output.is_some();
 
     let local_host = get_local_hostname();
     let local_ip = detect_local_ip(target_ip);
@@ -249,11 +343,33 @@ fn main() {
         } else {
             None
         },
+        packet_size: args.packet_size.clamp(28, 9000),
+        burst_count: args.burst_count.clamp(1, 10),
         backend,
+    };
+
+    let rec_handle = if let Some(ref rec_path) = args.mtr_record {
+        match report_doctor::spawn_recorder_thread(
+            Arc::clone(&state),
+            Arc::clone(&stop_flag),
+            std::path::PathBuf::from(rec_path),
+        ) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                eprintln!("mtr-rs: {}", e);
+                process::exit(1);
+            }
+        }
+    } else {
+        None
     };
 
     if report_mode {
         run_probe_loop(probe_cfg, Arc::clone(&state), Arc::clone(&stop_flag));
+        stop_flag.store(true, Ordering::Relaxed);
+        if let Some(h) = rec_handle {
+            let _ = h.join();
+        }
 
         // Trigger async reverse DNS & ASN lookups for all discovered hops
         if !args.no_dns || args.aslookup {
@@ -282,7 +398,7 @@ fn main() {
         }
 
         if let Ok(st) = state.lock() {
-            ui::print_report(&st, &dns, &asn, args.report_wide);
+            emit_formatted_report(&args, &st, &dns, &asn);
         }
         if launched_interactively {
             wait_for_enter();
@@ -297,6 +413,9 @@ fn main() {
         let tui_res = ui::run_tui(Arc::clone(&state), dns, asn, Arc::clone(&stop_flag));
         stop_flag.store(true, Ordering::Relaxed);
         let _ = probe_handle.join();
+        if let Some(h) = rec_handle {
+            let _ = h.join();
+        }
 
         if let Err(err) = tui_res {
             eprintln!("mtr-rs: terminal error: {}", err);
@@ -305,5 +424,42 @@ fn main() {
             }
             process::exit(1);
         }
+    }
+}
+
+fn emit_formatted_report(args: &Args, st: &MtrState, dns: &DnsCache, asn: &AsnCache) {
+    let fmt = if args.json {
+        "json".to_string()
+    } else if let Some(ref f) = args.report_format {
+        f.trim().to_ascii_lowercase()
+    } else if let Some(ref out_path) = args.output {
+        let lower = out_path.to_ascii_lowercase();
+        if lower.ends_with(".json") {
+            "json".into()
+        } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+            "html".into()
+        } else if lower.ends_with(".csv") {
+            "csv".into()
+        } else {
+            "text".into()
+        }
+    } else {
+        "text".into()
+    };
+
+    let content = match fmt.as_str() {
+        "json" => report_doctor::build_json_report(st, dns, asn),
+        "html" | "htm" => report_doctor::build_html_report(st, dns, asn),
+        "csv" => report_doctor::build_csv_report(st, dns, asn),
+        _ => report_doctor::build_text_report(st, dns, asn, args.report_wide),
+    };
+
+    if let Some(ref out_path) = args.output {
+        match std::fs::write(out_path, &content) {
+            Ok(_) => println!("Report ({}) disimpan ke: {}", fmt, out_path),
+            Err(e) => eprintln!("mtr-rs: gagal menulis '{}': {}", out_path, e),
+        }
+    } else {
+        print!("{}", content);
     }
 }

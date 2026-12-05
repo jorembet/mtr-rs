@@ -43,6 +43,13 @@
   - Kustomisasi urutan & kolom statistik secara langsung (`o`), pause/resume (`p`), reset (`r`), dan scroll hop.
   - Mode **Report non-interaktif** (`-r` / `-w`) untuk skrip, logging, atau otomatisasi.
   - Mode **Prompt Interaktif** otomatis jika dijalankan tanpa argumen target.
+- **DNS Lookup (`dig`) Lengkap (Pure Rust & Kotlin RFC 1035/EDNS0)**:
+  - Tersedia di **CLI (`mtr-rs dig ...`)**, **Desktop GUI (tab `DNS Lookup (dig)`)**, dan **Android APK (tab `DNS / DIG`)** tanpa bergantung pada binary `dig` eksternal.
+  - Mendukung tipe record lengkap: `A`, `AAAA`, `CNAME`, `MX`, `NS`, `TXT`, `SOA`, `PTR`, `SRV`, `CAA`, `NAPTR`, `DS`, `DNSKEY`, `TLSA`, `HTTPS`, `ANY`.
+  - Mendukung custom `@server` & `-p <port>`, Reverse DNS (`-x`), `+tcp` (plus fallback TCP otomatis saat truncated), `+trace` (delegasi dari Root Servers), `+dnssec` (EDNS0 DO bit), `+short`, `+ttlunits`, `+norecurse`, dan ekspor/copy output.
+- **Port & Service Scanner (`nmap`) (Pure Rust & Kotlin, Tanpa Root)**:
+  - Tersedia di **CLI (`mtr-rs nmap ...`)**, **Desktop GUI (tab `Port Scan (nmap)`)**, dan **Android APK (tab `NMAP`)** tanpa bergantung pada binary `nmap` eksternal.
+  - Mendukung target tunggal, CIDR (`/20`–`/32`), rentang IP (`192.168.1.1-50`), TCP Connect scan (`-sT`), Host Discovery (`-sn`), Service & Banner Grabbing (`-sV`), timing template (`-T0`..`-T5`), `-F` / `--top-ports` / `-p`, `--open`, serta ekspor `-oN` / `-oJ` / `-oG`.
 - **Desktop GUI (`mtr-rs-gui`) — Linux & Windows**:
   - Aplikasi grafis native ringan berbasis `eframe` (`egui`) (X11/Wayland di Linux, native OpenGL di Windows) dengan dukungan **Dark / Light Mode**.
   - Pilihan tampilan **Table**, **Bars**, dan **History**, daftar target terbaru (*recent targets*), pengaturan IPv4/IPv6, interval, max TTL, dan timeout.
@@ -92,9 +99,12 @@ File release yang tersedia di direktori root repositori:
 .
 ├── mtr-rs/                         # Crate Rust utama (CLI/TUI, Desktop GUI, Windows Setup)
 │   ├── src/
-│   │   ├── main.rs                 # Entry point CLI/TUI, parser argumen, & report mode
+│   │   ├── main.rs                 # Entry point CLI/TUI, subcommand dig, & report mode
+│   │   ├── dig.rs                  # Engine DNS Lookup (dig) Pure Rust RFC 1035/EDNS0
+│   │   ├── nmap.rs                 # Engine TCP Port & Service Scanner (nmap) Pure Rust
 │   │   ├── ui.rs                   # Antarmuka terminal interaktif (crossterm)
-│   │   ├── gui_main.rs             # Entry point Desktop GUI lintas platform (eframe/egui)
+│   │   ├── gui_main.rs             # Entry point Desktop GUI (MTR + Dig, eframe/egui)
+│   │   ├── icon.rs                 # Embedded RGBA window icon (X11/Wayland/Windows)
 │   │   ├── setup_main.rs           # Entry point Installer & Uninstaller Wizard (Linux & Windows)
 │   │   ├── probe.rs                # Abstraksi konfigurasi & dispatch backend probing
 │   │   ├── probe_unix.rs           # Implementasi raw-icmp, dgram-icmp, & ping (Linux/Android)
@@ -103,6 +113,7 @@ File release yang tersedia di direktori root repositori:
 │   │   └── asn.rs                  # Lookup ASN via Team Cymru Bulk WHOIS TCP
 │   ├── .github/workflows/          # GitHub Actions CI untuk build Linux & Windows
 │   ├── install.sh                  # Script build & install CLI lokal untuk Linux / Termux
+│   ├── install.ps1                 # Script build & install CLI lokal untuk Windows (PowerShell)
 │   ├── build-linux.sh              # Script build CLI + GUI + Installer di Linux
 │   ├── build-windows.ps1           # Script build CLI + GUI + Installer di Windows
 │   └── build-windows-from-linux.sh # Script cross-compile Windows dari Linux (mingw-w64)
@@ -142,6 +153,19 @@ File release yang tersedia di direktori root repositori:
 
 # 7. Mode prompt interaktif (tanpa argumen — cocok saat double-click di Windows)
 ./mtr-rs.exe
+
+# 8. DNS Lookup (dig) lengkap (tanpa butuh binary dig eksternal)
+./mtr-rs-linux-x86_64 dig google.com
+./mtr-rs-linux-x86_64 dig @1.1.1.1 cloudflare.com MX +short
+./mtr-rs-linux-x86_64 dig -x 8.8.8.8 +short
+./mtr-rs-linux-x86_64 dig example.com AAAA +tcp +dnssec
+./mtr-rs-linux-x86_64 dig github.com +trace
+
+# 9. Port & Service Scanner (nmap, tanpa butuh binary nmap eksternal / root)
+./mtr-rs-linux-x86_64 nmap 1.1.1.1
+./mtr-rs-linux-x86_64 nmap -sV -p 22,80,443,8080 example.com
+./mtr-rs-linux-x86_64 nmap -F --open 192.168.1.1
+./mtr-rs-linux-x86_64 nmap -sn 192.168.1.0/24
 ```
 
 ### Opsi Baris Perintah (Flags)
@@ -217,7 +241,16 @@ Tekan `o` saat di mode TUI, lalu ketik kombinasi huruf kolom yang diinginkan dan
   # Atau langsung dengan target awal:
   ./mtr-rs-gui-linux-x86_64 1.1.1.1
   ```
-- **Windows Installer (`mtr-rs-setup.exe`)**: Jalankan `mtr-rs-setup.exe`, pilih komponen (`CLI`, `GUI`, `Add to PATH`, shortcut Start Menu/Desktop), lalu klik **Install**.
+- **Windows Installer (`mtr-rs-setup.exe`)**:
+  ```powershell
+  # Jalankan GUI Installer Wizard
+  .\mtr-rs-setup.exe
+
+  # Instalasi / uninstall otomatis tanpa GUI (silent)
+  .\mtr-rs-setup.exe --silent
+  & "$env:LOCALAPPDATA\Programs\mtr-rs\uninstall.exe" --uninstall --silent
+  ```
+  Installer akan memasang `mtr-rs.exe` & `mtr-rs-gui.exe` ke `%LOCALAPPDATA%\Programs\mtr-rs`, menambahkan ke User `PATH`, membuat shortcut Start Menu & Desktop, serta mendaftarkan Uninstaller di Windows Settings tanpa memerlukan Administrator.
 - **Menjalankan Windows Desktop GUI langsung**: Buka `mtr-rs-gui.exe` (atau lewat CLI dengan argumen target awal: `mtr-rs-gui.exe 1.1.1.1`).
 
 ### Android APK
@@ -260,6 +293,13 @@ Script `build-windows.ps1` mendukung toolchain MSVC maupun GNU (MSYS2 UCRT64/Min
 cd mtr-rs
 .\build-windows.ps1
 ```
+
+Atau jika hanya ingin membangun & memasang CLI/TUI secara lokal di Windows (setara dengan `install.sh` di Linux):
+```powershell
+cd mtr-rs
+.\install.ps1
+```
+Script `install.ps1` akan mengompilasi `mtr-rs.exe`, memasangnya ke `%LOCALAPPDATA%\Programs\mtr-rs\mtr-rs.exe`, dan menambahkannya ke User `PATH`.
 
 ### 3. Cross-Compile Windows dari Linux
 

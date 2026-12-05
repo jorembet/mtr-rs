@@ -38,6 +38,8 @@ pub struct ProbeConfig {
     pub timeout: Duration,
     pub interval: Duration,
     pub max_cycles: Option<u64>,
+    pub packet_size: usize,
+    pub burst_count: u8,
     pub backend: ActiveBackend,
 }
 
@@ -65,16 +67,24 @@ pub fn run_probe_loop(
         }
 
         let cycle_start = Instant::now();
+        let pkt_size = config.packet_size.clamp(28, 9000);
+        let bursts = config.burst_count.clamp(1, 10);
 
-        match config.backend {
-            ActiveBackend::WinIcmp => {
-                run_win_icmp_cycle(
-                    config.target_ip,
-                    effective_max_ttl,
-                    config.timeout,
-                    &state,
-                    &stop_flag,
-                );
+        for _b in 0..bursts {
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            match config.backend {
+                ActiveBackend::WinIcmp => {
+                    run_win_icmp_cycle(
+                        config.target_ip,
+                        effective_max_ttl,
+                        config.timeout,
+                        pkt_size,
+                        &state,
+                        &stop_flag,
+                    );
+                }
             }
         }
 
@@ -222,10 +232,12 @@ fn run_win_icmp_cycle(
     target_ip: IpAddr,
     max_ttl: u8,
     timeout: Duration,
+    packet_size: usize,
     state: &Arc<Mutex<MtrState>>,
     stop_flag: &Arc<AtomicBool>,
 ) {
     let timeout_ms = timeout.as_millis().clamp(200, 10_000) as u32;
+    let payload_len = packet_size.saturating_sub(28).clamp(8, 8972);
     let mut handles = Vec::with_capacity(max_ttl as usize);
 
     for ttl in 1..=max_ttl {
@@ -235,8 +247,8 @@ fn run_win_icmp_cycle(
         let state_cl = Arc::clone(state);
         let handle = thread::spawn(move || {
             let res = match target_ip {
-                IpAddr::V4(v4) => probe_win_v4(v4, ttl, timeout_ms),
-                IpAddr::V6(v6) => probe_win_v6(v6, ttl, timeout_ms),
+                IpAddr::V4(v4) => probe_win_v4(v4, ttl, timeout_ms, payload_len),
+                IpAddr::V6(v6) => probe_win_v6(v6, ttl, timeout_ms, payload_len),
             };
             if let Some((ip, rtt_ms, reached)) = res {
                 record_hop_reply(&state_cl, ttl, ip, rtt_ms, reached);
@@ -255,13 +267,18 @@ fn run_win_icmp_cycle(
     }
 }
 
-fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f64, bool)> {
+fn probe_win_v4(
+    target: Ipv4Addr,
+    ttl: u8,
+    timeout_ms: u32,
+    payload_len: usize,
+) -> Option<(IpAddr, f64, bool)> {
     let handle = unsafe { IcmpCreateFile() };
     if handle == INVALID_HANDLE_VALUE || handle == 0 {
         return None;
     }
 
-    let req_data = [0x41u8; 32];
+    let req_data = vec![0x41u8; payload_len];
     let opts = IpOptionInformation {
         ttl,
         tos: 0,
@@ -269,7 +286,9 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         options_size: 0,
         options_data: std::ptr::null_mut(),
     };
-    let mut reply_buf = ReplyBuffer([0u8; 256]);
+    let reply_words = (payload_len + 256 + 7) / 8;
+    let mut reply_buf = vec![0u64; reply_words];
+    let reply_byte_len = (reply_buf.len() * 8) as u32;
     let dest_u32 = u32::from_ne_bytes(target.octets());
 
     let start = Instant::now();
@@ -280,8 +299,8 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
             req_data.as_ptr(),
             req_data.len() as u16,
             &opts,
-            reply_buf.0.as_mut_ptr(),
-            reply_buf.0.len() as u32,
+            reply_buf.as_mut_ptr() as *mut u8,
+            reply_byte_len,
             timeout_ms,
         )
     };
@@ -292,7 +311,7 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         return None;
     }
 
-    let reply = unsafe { &*(reply_buf.0.as_ptr() as *const IcmpEchoReply) };
+    let reply = unsafe { &*(reply_buf.as_ptr() as *const IcmpEchoReply) };
     let ip = IpAddr::V4(Ipv4Addr::from(reply.address.to_ne_bytes()));
     let rtt = if reply.round_trip_time > 0 {
         reply.round_trip_time as f64
@@ -307,7 +326,12 @@ fn probe_win_v4(target: Ipv4Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
     }
 }
 
-fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f64, bool)> {
+fn probe_win_v6(
+    target: Ipv6Addr,
+    ttl: u8,
+    timeout_ms: u32,
+    payload_len: usize,
+) -> Option<(IpAddr, f64, bool)> {
     let handle = unsafe { Icmp6CreateFile() };
     if handle == INVALID_HANDLE_VALUE || handle == 0 {
         return None;
@@ -327,7 +351,7 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         sin6_addr: target.octets(),
         sin6_scope_id: 0,
     };
-    let req_data = [0x41u8; 32];
+    let req_data = vec![0x41u8; payload_len];
     let opts = IpOptionInformation {
         ttl,
         tos: 0,
@@ -335,7 +359,9 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         options_size: 0,
         options_data: std::ptr::null_mut(),
     };
-    let mut reply_buf = ReplyBuffer([0u8; 256]);
+    let reply_words = (payload_len + 256 + 7) / 8;
+    let mut reply_buf = vec![0u64; reply_words];
+    let reply_byte_len = (reply_buf.len() * 8) as u32;
 
     let start = Instant::now();
     let count = unsafe {
@@ -349,8 +375,8 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
             req_data.as_ptr(),
             req_data.len() as u16,
             &opts,
-            reply_buf.0.as_mut_ptr(),
-            reply_buf.0.len() as u32,
+            reply_buf.as_mut_ptr() as *mut u8,
+            reply_byte_len,
             timeout_ms,
         )
     };
@@ -361,7 +387,7 @@ fn probe_win_v6(target: Ipv6Addr, ttl: u8, timeout_ms: u32) -> Option<(IpAddr, f
         return None;
     }
 
-    let reply = unsafe { &*(reply_buf.0.as_ptr() as *const Icmpv6EchoReply) };
+    let reply = unsafe { &*(reply_buf.as_ptr() as *const Icmpv6EchoReply) };
     let addr_words = reply.address.sin6_addr;
     let mut octets = [0u8; 16];
     for (i, &word) in addr_words.iter().enumerate() {

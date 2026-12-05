@@ -14,6 +14,7 @@ pub enum Field {
     Drop,
     Last,
     Avg,
+    Ema,
     Best,
     Wrst,
     StDev,
@@ -30,6 +31,7 @@ impl Field {
         Field::Drop,
         Field::Last,
         Field::Avg,
+        Field::Ema,
         Field::Best,
         Field::Wrst,
         Field::StDev,
@@ -44,9 +46,11 @@ impl Field {
             Field::Snt,
             Field::Last,
             Field::Avg,
+            Field::Ema,
             Field::Best,
             Field::Wrst,
             Field::StDev,
+            Field::Javg,
         ]
     }
 
@@ -58,6 +62,7 @@ impl Field {
             Field::Drop => 'D',
             Field::Last => 'N',
             Field::Avg => 'A',
+            Field::Ema => 'E',
             Field::Best => 'B',
             Field::Wrst => 'W',
             Field::StDev => 'V',
@@ -75,6 +80,7 @@ impl Field {
             'D' => Some(Field::Drop),
             'N' => Some(Field::Last),
             'A' => Some(Field::Avg),
+            'E' => Some(Field::Ema),
             'B' => Some(Field::Best),
             'W' => Some(Field::Wrst),
             'V' => Some(Field::StDev),
@@ -93,10 +99,11 @@ impl Field {
             Field::Drop => "Drop",
             Field::Last => "Last",
             Field::Avg => "Avg",
+            Field::Ema => "EMA",
             Field::Best => "Best",
             Field::Wrst => "Wrst",
             Field::StDev => "StDev",
-            Field::Jint => "Jttr",
+            Field::Jint => "Jint",
             Field::Javg => "Javg",
             Field::Jmax => "Jmax",
         }
@@ -110,12 +117,13 @@ impl Field {
             Field::Drop => "Dropped packets",
             Field::Last => "Newest RTT (ms)",
             Field::Avg => "Average RTT (ms)",
+            Field::Ema => "Exponential Moving Avg RTT (ms)",
             Field::Best => "Best RTT (ms)",
             Field::Wrst => "Worst RTT (ms)",
             Field::StDev => "Standard deviation (ms)",
-            Field::Jint => "Current jitter (ms)",
+            Field::Jint => "Jitter interval / current (ms)",
             Field::Javg => "Average jitter (ms)",
-            Field::Jmax => "Worst jitter (ms)",
+            Field::Jmax => "Maximum jitter (ms)",
         }
     }
 
@@ -143,6 +151,7 @@ impl Field {
             Field::Drop => format!("{:>width$}", hop.sent.saturating_sub(hop.received), width = w),
             Field::Last => format_opt_ms(hop.last_ms, w),
             Field::Avg => format_opt_ms(hop.avg_ms(), w),
+            Field::Ema => format_opt_ms(hop.ema_ms, w),
             Field::Best => format_opt_ms(hop.best_ms, w),
             Field::Wrst => format_opt_ms(hop.worst_ms, w),
             Field::StDev => format_opt_ms(hop.stdev_ms(), w),
@@ -167,6 +176,7 @@ pub struct HopStats {
     pub sent: u64,
     pub received: u64,
     pub last_ms: Option<f64>,
+    pub ema_ms: Option<f64>,
     pub best_ms: Option<f64>,
     pub worst_ms: Option<f64>,
     mean_ms: f64,
@@ -187,6 +197,7 @@ impl HopStats {
             sent: 0,
             received: 0,
             last_ms: None,
+            ema_ms: None,
             best_ms: None,
             worst_ms: None,
             mean_ms: 0.0,
@@ -204,6 +215,7 @@ impl HopStats {
         self.sent = 0;
         self.received = 0;
         self.last_ms = None;
+        self.ema_ms = None;
         self.best_ms = None;
         self.worst_ms = None;
         self.mean_ms = 0.0;
@@ -233,6 +245,13 @@ impl HopStats {
                 None => jitter,
             });
         }
+
+        // Exponential Moving Average (alpha = 0.25)
+        const EMA_ALPHA: f64 = 0.25;
+        self.ema_ms = Some(match self.ema_ms {
+            Some(prev) => EMA_ALPHA * rtt_ms + (1.0 - EMA_ALPHA) * prev,
+            None => rtt_ms,
+        });
 
         self.last_ms = Some(rtt_ms);
         self.best_ms = Some(match self.best_ms {
@@ -295,6 +314,44 @@ impl HopStats {
         } else {
             Some(self.jitter_sum_ms / self.jitter_count as f64)
         }
+    }
+
+    /// Return the last `width` RTT samples (None = packet loss) for Sparkline rendering.
+    pub fn recent_samples(&self, width: usize) -> Vec<Option<f64>> {
+        let len = self.history.len();
+        let skip = len.saturating_sub(width);
+        self.history.iter().skip(skip).copied().collect()
+    }
+
+    /// Render a compact Unicode sparkline (▁▂▃▄▅▆▇█, × for loss) for the last `width` samples.
+    pub fn sparkline_unicode(&self, width: usize) -> String {
+        const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+        let samples = self.recent_samples(width);
+        if samples.is_empty() {
+            return String::new();
+        }
+        let max_v = samples
+            .iter()
+            .filter_map(|&x| x)
+            .fold(10.0_f64, f64::max);
+        let min_v = samples
+            .iter()
+            .filter_map(|&x| x)
+            .fold(max_v, f64::min);
+        let span = (max_v - min_v).max(1.0);
+
+        let mut out = String::with_capacity(samples.len() * 3);
+        for s in samples {
+            match s {
+                None => out.push('×'),
+                Some(v) => {
+                    let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+                    let idx = (norm * 7.0).round() as usize;
+                    out.push(BLOCKS[idx.min(7)]);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -371,6 +428,57 @@ impl MtrState {
             (last_seen + 1).min(self.hops.len())
         }
     }
+
+    /// Compute latency jump (in ms) from the previous responding hop to hop `idx`.
+    /// Returns `Some(delta)` when both hops have valid average RTT.
+    pub fn hop_latency_delta(&self, idx: usize) -> Option<f64> {
+        let cur_avg = self.hops.get(idx)?.avg_ms()?;
+        for prev_i in (0..idx).rev() {
+            if let Some(prev_avg) = self.hops[prev_i].avg_ms() {
+                return Some(cur_avg - prev_avg);
+            }
+        }
+        None
+    }
+
+    /// Distinguish between router ICMP rate limiting and actual persistent packet loss.
+    pub fn diagnose_hop_loss(&self, idx: usize) -> LossDiagnosis {
+        let visible = self.visible_hops();
+        let Some(hop) = self.hops.get(idx) else {
+            return LossDiagnosis::Clean;
+        };
+        if hop.sent < 3 {
+            return LossDiagnosis::Clean;
+        }
+        let loss = hop.loss_pct();
+        if loss < 1.0 {
+            return LossDiagnosis::Clean;
+        }
+
+        // Find the last responding hop (typically destination)
+        let last_resp = (0..visible)
+            .rev()
+            .find(|&i| self.hops[i].received > 0);
+
+        if let Some(dest_idx) = last_resp {
+            if idx < dest_idx {
+                let dest_loss = self.hops[dest_idx].loss_pct();
+                // Intermediate hop has high loss, but downstream destination has clean/much lower loss
+                if dest_loss < 5.0 && (loss - dest_loss) >= 5.0 {
+                    return LossDiagnosis::RateLimited;
+                }
+            }
+        }
+
+        LossDiagnosis::ActualLoss
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossDiagnosis {
+    Clean,
+    RateLimited,
+    ActualLoss,
 }
 
 #[derive(Clone)]

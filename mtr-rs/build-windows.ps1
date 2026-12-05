@@ -54,14 +54,17 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $rootDir = Split-Path $PSScriptRoot -Parent
 $outSetup = Join-Path $PSScriptRoot "target\release\mtr-rs-setup.exe"
 $rootCli = Join-Path $rootDir "mtr-rs.exe"
+$rootCliArch = Join-Path $rootDir "mtr-rs-windows-x86_64.exe"
 $rootGui = Join-Path $rootDir "mtr-rs-gui.exe"
 $rootSetup = Join-Path $rootDir "mtr-rs-setup.exe"
 
 Copy-Item -Force $outCli $rootCli
+Copy-Item -Force $outCli $rootCliArch
 Copy-Item -Force $outGui $rootGui
 Copy-Item -Force $outSetup $rootSetup
 
 Write-Host "==> Done! Binary tersedia di:" -ForegroundColor Green
 Write-Host "    - $rootCli (CLI/TUI)"
+Write-Host "    - $rootCliArch (CLI/TUI x86_64)"
 Write-Host "    - $rootGui (Desktop GUI)"
 Write-Host "    - $rootSetup (Windows Installer Wizard)"

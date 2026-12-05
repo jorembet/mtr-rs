@@ -88,6 +88,10 @@ object MtrBridge {
         if (loaded) nativeSetFlags(resolveDns, showIps, showAsn)
     }
 
+    fun digQuery(params: DigQueryParams): DigResult {
+        return DnsClient.execute(params)
+    }
+
     fun getSnapshot(): MtrSnapshot {
         if (!loaded) return MtrSnapshot()
         val raw = nativeGetSnapshotJson()

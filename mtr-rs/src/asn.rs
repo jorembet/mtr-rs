@@ -5,10 +5,17 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Debug, Clone)]
+pub struct AsnInfo {
+    pub asn: String,
+    pub country: String,
+    pub org: String,
+}
+
 #[derive(Clone)]
 enum AsnEntry {
     Pending,
-    Resolved(String),
+    Resolved(AsnInfo),
     Unknown,
 }
 
@@ -44,8 +51,8 @@ impl AsnCache {
                 if let Ok(mut map) = entries_bg.lock() {
                     for ip in batch {
                         match resolved.get(&ip) {
-                            Some(asn) => {
-                                map.insert(ip, AsnEntry::Resolved(asn.clone()));
+                            Some(info) => {
+                                map.insert(ip, AsnEntry::Resolved(info.clone()));
                             }
                             None => {
                                 map.insert(ip, AsnEntry::Unknown);
@@ -68,13 +75,44 @@ impl AsnCache {
             Err(_) => return "AS???".to_string(),
         };
         match map.get(&ip) {
-            Some(AsnEntry::Resolved(asn)) => asn.clone(),
+            Some(AsnEntry::Resolved(info)) => info.asn.clone(),
             Some(AsnEntry::Pending) => "AS...".to_string(),
             Some(AsnEntry::Unknown) => "AS???".to_string(),
             None => {
                 map.insert(ip, AsnEntry::Pending);
                 let _ = self.tx.send(ip);
                 "AS...".to_string()
+            }
+        }
+    }
+
+    pub fn lookup_geo_isp(&self, ip: IpAddr) -> String {
+        if is_non_global(ip) {
+            return "Local / Private".to_string();
+        }
+        let mut map = match self.entries.lock() {
+            Ok(m) => m,
+            Err(_) => return "-".to_string(),
+        };
+        match map.get(&ip) {
+            Some(AsnEntry::Resolved(info)) => {
+                let short_org: String = info.org.chars().take(24).collect();
+                if !info.country.is_empty() && !short_org.is_empty() {
+                    format!("{} • {}", info.country, short_org)
+                } else if !short_org.is_empty() {
+                    short_org
+                } else if !info.country.is_empty() {
+                    info.country.clone()
+                } else {
+                    "-".to_string()
+                }
+            }
+            Some(AsnEntry::Pending) => "...".to_string(),
+            Some(AsnEntry::Unknown) => "-".to_string(),
+            None => {
+                map.insert(ip, AsnEntry::Pending);
+                let _ = self.tx.send(ip);
+                "...".to_string()
             }
         }
     }
@@ -109,9 +147,9 @@ fn is_non_global(ip: IpAddr) -> bool {
     }
 }
 
-/// Bulk IP-to-ASN lookup via Team Cymru WHOIS (TCP port 43).
+/// Bulk IP-to-ASN + Country + ISP lookup via Team Cymru WHOIS (TCP port 43).
 /// Works reliably for both IPv4 & IPv6 without being affected by UDP port 53 interception.
-fn bulk_whois_cymru(ips: &[IpAddr]) -> HashMap<IpAddr, String> {
+fn bulk_whois_cymru(ips: &[IpAddr]) -> HashMap<IpAddr, AsnInfo> {
     let mut results = HashMap::new();
     if ips.is_empty() {
         return results;
@@ -161,12 +199,39 @@ fn bulk_whois_cymru(ips: &[IpAddr]) -> HashMap<IpAddr, String> {
             Some(s) => s.trim(),
             None => continue,
         };
+        let name_raw = parts.next().map(|s| s.trim()).unwrap_or("");
         if let Ok(ip) = ip_raw.parse::<IpAddr>() {
             if !asn_raw.is_empty() && asn_raw.chars().all(|c| c.is_ascii_digit()) {
-                results.insert(ip, format!("AS{}", asn_raw));
+                let (org, country) = parse_cymru_org_cc(name_raw);
+                results.insert(
+                    ip,
+                    AsnInfo {
+                        asn: format!("AS{}", asn_raw),
+                        country,
+                        org,
+                    },
+                );
             }
         }
     }
 
     results
+}
+
+fn parse_cymru_org_cc(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let Some((left, right)) = trimmed.rsplit_once(',') {
+        let cc = right.trim();
+        if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_uppercase()) {
+            let org = left
+                .split_once(" - ")
+                .map(|(_, r)| r.trim())
+                .unwrap_or(left.trim());
+            return (org.to_string(), cc.to_string());
+        }
+    }
+    (trimmed.to_string(), String::new())
 }

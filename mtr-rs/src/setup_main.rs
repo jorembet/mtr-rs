@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod icon;
+
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -43,24 +45,46 @@ const GUI_BIN_NAME: &str = "mtr-rs-gui";
 const PLATFORM_LABEL: &str = "Linux";
 
 #[cfg(unix)]
-const APP_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+const APP_ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 80 80" width="128" height="128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#162233"/>
-      <stop offset="100%" stop-color="#0d141f"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#4ade80"/>
-    </linearGradient>
+    <clipPath id="squircle">
+      <rect x="14" y="14" width="80" height="80" rx="18" ry="18"/>
+    </clipPath>
   </defs>
-  <rect x="6" y="6" width="116" height="116" rx="24" fill="url(#bg)" stroke="#334155" stroke-width="4"/>
-  <path d="M24 88 L48 58 L72 72 L102 36" fill="none" stroke="url(#accent)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="24" cy="88" r="7" fill="#38bdf8"/>
-  <circle cx="48" cy="58" r="7" fill="#34d399"/>
-  <circle cx="72" cy="72" r="7" fill="#facc15"/>
-  <circle cx="102" cy="36" r="8" fill="#4ade80"/>
-  <text x="64" y="109" text-anchor="middle" font-family="monospace" font-size="16" font-weight="bold" fill="#e2e8f0">MTR-RS</text>
+  <g clip-path="url(#squircle)">
+    <!-- Deep terminal dark background (matches Android ic_launcher_background) -->
+    <rect x="0" y="0" width="108" height="108" fill="#181A20"/>
+
+    <!-- Subtle radar concentric rings & crosshair -->
+    <circle cx="54" cy="54" r="36" fill="none" stroke="#232B3A" stroke-width="1.2"/>
+    <circle cx="54" cy="54" r="24" fill="none" stroke="#232B3A" stroke-width="1.0"/>
+    <path d="M18,54 L90,54 M54,18 L54,90" fill="none" stroke="#1F2532" stroke-width="0.9"/>
+
+    <!-- Soft glow behind traceroute path -->
+    <path d="M30,72 L46,58 L60,64 L76,38" fill="none" stroke="#8BE9FD" stroke-opacity="0.2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Main traceroute hop path -->
+    <path d="M30,72 L46,58 L60,64 L76,38" fill="none" stroke="#8BE9FD" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Target outer pulse ring -->
+    <circle cx="76" cy="38" r="11" fill="none" stroke="#50FA7B" stroke-width="2.0"/>
+
+    <!-- Hop 1: Source node (cyan) -->
+    <circle cx="30" cy="72" r="5.5" fill="#181A20" stroke="#8BE9FD" stroke-width="3.0"/>
+
+    <!-- Hop 2: Intermediate router node (cyan) -->
+    <circle cx="46" cy="58" r="4.5" fill="#8BE9FD"/>
+
+    <!-- Hop 3: Intermediate router node (yellow latency accent) -->
+    <circle cx="60" cy="64" r="4.5" fill="#F1FA8C"/>
+
+    <!-- Hop 4: Destination reached node (emerald green) -->
+    <circle cx="76" cy="38" r="6" fill="#50FA7B"/>
+
+    <!-- Mini terminal prompt accent ">_" -->
+    <path d="M30,35 L36,40 L30,45" fill="none" stroke="#50FA7B" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M39,45 L47,45" fill="none" stroke="#8BE9FD" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>
 "##;
 
@@ -399,7 +423,7 @@ impl eframe::App for SetupApp {
                         );
                         ui.checkbox(
                             &mut self.opts.register_uninstaller,
-                            "Pasang Uninstaller (mtr-rs-uninstall) & menu Uninstall",
+                            "Pasang Uninstaller CLI (`mtr-rs-uninstall` di ~/.local/bin)",
                         );
                     }
                 }
@@ -564,6 +588,13 @@ fn extract_gz(gz_bytes: &[u8], dest: &Path) -> io::Result<usize> {
     let mut decoder = GzDecoder::new(gz_bytes);
     let mut buf = Vec::new();
     decoder.read_to_end(&mut buf)?;
+    #[cfg(unix)]
+    {
+        // Unlink existing binary first to avoid ETXTBSY ("Text file busy") when updating a running app
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+        }
+    }
     let mut out = File::create(dest)?;
     out.write_all(&buf)?;
     out.flush()?;
@@ -824,8 +855,8 @@ fn create_symlink_force(target: &Path, link: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn build_gui_desktop_entry(gui_path: &Path, uninst_path: Option<&Path>) -> String {
-    let mut entry = format!(
+fn build_gui_desktop_entry(gui_path: &Path) -> String {
+    format!(
         "[Desktop Entry]\n\
 Type=Application\n\
 Version=1.0\n\
@@ -837,21 +868,10 @@ Icon=mtr-rs\n\
 Terminal=false\n\
 Categories=Network;System;Utility;\n\
 Keywords=mtr;traceroute;ping;network;icmp;\n\
-StartupNotify=true\n",
+StartupNotify=true\n\
+StartupWMClass=mtr-rs-gui\n",
         gui = gui_path.display()
-    );
-
-    if let Some(uninst) = uninst_path {
-        entry.push_str(&format!(
-            "Actions=Uninstall;\n\n\
-[Desktop Action Uninstall]\n\
-Name=Uninstall mtr-rs\n\
-Exec=\"{uninst}\" --uninstall\n",
-            uninst = uninst.display()
-        ));
-    }
-
-    entry
+    )
 }
 
 #[cfg(unix)]
@@ -922,16 +942,16 @@ fn run_install<F: Fn(&str)>(opts: &InstallOptions, log: F) -> Result<(), String>
         }
     }
 
-    let uninst_opt = if opts.register_uninstaller && uninst_path.exists() {
-        Some(uninst_path.as_path())
-    } else {
-        None
-    };
-
     if opts.start_menu_shortcut {
         let apps_dir = data_home.join("applications");
         fs::create_dir_all(&apps_dir)
             .map_err(|e| format!("Gagal membuat {}: {}", apps_dir.display(), e))?;
+
+        // Ensure any previous uninstall desktop entry is removed
+        let old_uninst_desktop = apps_dir.join("mtr-rs-uninstall.desktop");
+        if old_uninst_desktop.exists() {
+            let _ = fs::remove_file(&old_uninst_desktop);
+        }
 
         if opts.install_gui {
             let desktop_file = apps_dir.join("mtr-rs-gui.desktop");
@@ -939,26 +959,9 @@ fn run_install<F: Fn(&str)>(opts: &InstallOptions, log: F) -> Result<(), String>
                 "Membuat Application Menu launcher ({})...",
                 desktop_file.display()
             ));
-            let content = build_gui_desktop_entry(&gui_path, uninst_opt);
+            let content = build_gui_desktop_entry(&gui_path);
             fs::write(&desktop_file, content)
                 .map_err(|e| format!("Gagal menulis {}: {}", desktop_file.display(), e))?;
-        }
-
-        if let Some(uninst) = uninst_opt {
-            let uninst_desktop = apps_dir.join("mtr-rs-uninstall.desktop");
-            let content = format!(
-                "[Desktop Entry]\n\
-Type=Application\n\
-Version=1.0\n\
-Name=Uninstall mtr-rs\n\
-Comment=Hapus instalasi mtr-rs\n\
-Exec=\"{uninst}\" --uninstall\n\
-Icon=mtr-rs\n\
-Terminal=false\n\
-Categories=Network;System;Utility;\n",
-                uninst = uninst.display()
-            );
-            let _ = fs::write(&uninst_desktop, content);
         }
 
         let _ = Command::new("update-desktop-database").arg(&apps_dir).status();
@@ -972,9 +975,12 @@ Categories=Network;System;Utility;\n",
                 "Membuat shortcut Desktop ({})...",
                 desktop_file.display()
             ));
-            let content = build_gui_desktop_entry(&gui_path, uninst_opt);
+            let content = build_gui_desktop_entry(&gui_path);
             if fs::write(&desktop_file, content).is_ok() {
                 let _ = fs::set_permissions(&desktop_file, fs::Permissions::from_mode(0o755));
+                let _ = Command::new("gio")
+                    .args(["set", &desktop_file.to_string_lossy(), "metadata::trusted", "true"])
+                    .status();
             }
         }
     }
@@ -1024,6 +1030,19 @@ fn run_uninstall<F: Fn(&str)>(dir: &Path, log: F) -> Result<(), String> {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if std::env::var_os("WINIT_UNIX_BACKEND").is_none()
+            && std::env::var_os("DISPLAY").is_some()
+            && desktop.contains("GNOME")
+        {
+            std::env::set_var("WINIT_UNIX_BACKEND", "x11");
+        }
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exe_name_uninstall = std::env::current_exe()
         .ok()
@@ -1062,20 +1081,26 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id("mtr-rs-gui")
+        .with_title(if uninstall_mode {
+            format!("Uninstall mtr-rs v{}", VERSION)
+        } else {
+            format!("mtr-rs Setup v{}", VERSION)
+        })
+        .with_inner_size([560.0, 440.0])
+        .with_resizable(false);
+    if let Some(app_icon) = icon::load_app_icon() {
+        viewport = viewport.with_icon(app_icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(if uninstall_mode {
-                format!("Uninstall mtr-rs v{}", VERSION)
-            } else {
-                format!("mtr-rs Setup v{}", VERSION)
-            })
-            .with_inner_size([560.0, 440.0])
-            .with_resizable(false),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
-        "mtr-rs Setup",
+        "mtr-rs-gui",
         options,
         Box::new(move |_cc| Ok(Box::new(SetupApp::new(uninstall_mode, custom_dir)))),
     )
