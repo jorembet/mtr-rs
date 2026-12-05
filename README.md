@@ -5,7 +5,7 @@
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android-brightgreen)
 
 **My Traceroute (MTR)** lintas platform yang cepat dan ringan, ditulis dengan **Rust** — tersedia dalam bentuk **CLI / TUI**, **Desktop GUI (Linux & Windows)**, **Installer Wizard (Linux & Windows)**, **Android Termux**, dan **Android Native APK (Rust JNI + Jetpack Compose)**.
-
+<img src=mtr-rs.png>
 ---
 
 ## Daftar Isi
